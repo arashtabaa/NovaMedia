@@ -937,6 +937,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SnapshotsPage.IsHidden = m => m.SourcePath is { } sp && IsLockedPath(sp);
         SnapshotsPage.PlayRequested += PlayFromSnapshot;
         SnapshotsPage.Notify += text => ShowGlobalToast(text, 3500);
+        SnapshotsPage.Changed += FillHomeSnapshots;   // gallery delete/favorite reaches the Home row
         Closed += (_, _) => { DisposeIntro(); CancelDiscoverWarmUp(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
         // Swallow intro-skip clicks/keys (including release & auto-repeat) before any player/browse/shelf handler sees them.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(OnIntroPreviewMouseDown), handledEventsToo: true);
@@ -1616,6 +1617,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         SetNav("home");
         _restoreHome = _homeReturnScroll.HasValue;
+        FillHomeSnapshots();
         ShowPage(Page.Home);
     }
 
@@ -2007,6 +2009,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             HideKeyboard();
             e.Handled = true;
             return;
+        }
+        if (_page == Page.Snapshots && SnapshotsPage.IsLightboxOpen)
+        {
+            // The large view owns these keys: Esc resets zoom before closing, arrows step,
+            // Delete deletes, Tab stays trapped inside. The page handles them; the browse
+            // traversal must not steal them first (it used to send Esc to the header).
+            if (e.Key is Key.Escape or Key.Left or Key.Right or Key.Delete or Key.Tab) return;
         }
         if (Keyboard.FocusedElement is System.Windows.Controls.MenuItem or System.Windows.Controls.ContextMenu) return;
         if (Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }) return;
@@ -2683,7 +2692,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SetNav(key);
         switch (key)
         {
-            case "home": ClearHomePosition(); ShowPage(Page.Home); SmoothScroll.SnapTo(HomePage, 0); break;
+            case "home": ClearHomePosition(); FillHomeSnapshots(); ShowPage(Page.Home); SmoothScroll.SnapTo(HomePage, 0); break;
             case "discover": ClearHomePosition(); ShowPage(Page.Discover); _ = DiscoverPage.OpenHomeAsync(focusFirst: FocusMode.GetKeyboard(this)); break;
             case "movies": case "shows": case "resume": case "unwatched": case "favourites": case "toprated":
                 ClearHomePosition();
@@ -2964,8 +2973,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void RefreshHome()
     {
         var empty = _entries.Count == 0;
-        EmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        HomeRows.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         KeyBanner.Visibility = !empty && string.IsNullOrEmpty(Config.TmdbKey) ? Visibility.Visible : Visibility.Collapsed;
         RefreshBillboard();
 
@@ -2991,6 +2998,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ShelfShows.SetItems(big ? shows.Take(20) : Array.Empty<LibraryEntry>());
         ApplyHomeSize();
         ArrangeHome();
+        // An empty library still shows its snapshots row when there are moments to show;
+        // the empty-state invitation sits under it instead of replacing it.
+        EmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        HomeRows.Visibility = !empty || HomeSnapshots.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
         FitBillboard();
         UpdateBillboardPlayback();
     }
@@ -3801,7 +3813,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var row = sender as ScrollViewer ?? (sender as DependencyObject is { } d ? ScrollForward.FindScroller(d) : null);
         bool more = row is { ScrollableWidth: > 0 } && (e.Delta < 0 ? row.HorizontalOffset < row.ScrollableWidth - 1 : row.HorizontalOffset > 1);
-        if (more) SmoothScroll.By(row!, -e.Delta, true); else SmoothScroll.By(DetailsPage, -e.Delta);
+        if (more) SmoothScroll.By(row!, -e.Delta, true);
+        else
+        {
+            // The row cannot move sideways: the wheel belongs to the page around it, which is
+            // Home for the snapshots row and Details for the shelves there.
+            ScrollViewer page = DetailsPage;
+            for (var d = row as DependencyObject; d != null; d = VisualTreeHelper.GetParent(d))
+            {
+                if (ReferenceEquals(d, HomePage)) { page = HomePage; break; }
+                if (ReferenceEquals(d, DetailsPage)) break;
+            }
+            SmoothScroll.By(page, -e.Delta);
+        }
         e.Handled = true;
     }
 
@@ -5115,35 +5139,59 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // Writing a several-megabyte PNG can take a moment; keep it off the window thread, toast from there.
         _ = Task.Run(() =>
         {
-            var result = SnapshotCapture.Capture(
-                args => m.Command(args), (name, value) => m.Set(name, value), settings, source, takenAt);
-            string message = result.Message;
-            if (result.Ok && result.ImagePath is { } image)
+            bool ok = false;
+            string message;
+            try
             {
-                var size = SnapshotImageInfo.SizeOf(image);
-                bool recorded = false;
-                for (int attempt = 0; attempt < 2 && !recorded; attempt++)
+                var result = SnapshotCapture.Capture(
+                    args => m.Command(args), (name, value) => m.Set(name, value), settings, source, takenAt);
+                ok = result.Ok;
+                message = result.Message;
+                if (result.Ok && result.ImagePath is { } image)
                 {
-                    try
+                    var size = SnapshotImageInfo.SizeOf(image);
+                    bool recorded = false;
+                    for (int attempt = 0; attempt < 2 && !recorded; attempt++)
                     {
-                        Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
-                            source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
-                            new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
-                        recorded = true;
+                        try
+                        {
+                            Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
+                                source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
+                                new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                            recorded = true;
+                        }
+                        catch (Microsoft.Data.Sqlite.SqliteException ex)
+                        {
+                            Lumina.Diagnostics.Log.Error("Snapshot moment could not be recorded", ex);
+                            Thread.Sleep(150);
+                        }
                     }
-                    catch (Microsoft.Data.Sqlite.SqliteException ex)
-                    {
-                        Lumina.Diagnostics.Log.Error("Snapshot moment could not be recorded", ex);
-                        Thread.Sleep(150);
-                    }
+                    // Never silent: a picture without its moment has no Play from here, and the user should know.
+                    if (!recorded) message += " The scene could not be recorded, so Play from here will not work for this one.";
                 }
-                // Never silent: a picture without its moment has no Play from here, and the user should know.
-                if (!recorded) message += " The scene could not be recorded, so Play from here will not work for this one.";
+            }
+            catch (Exception ex)
+            {
+                Lumina.Diagnostics.Log.Error("Snapshot capture failed", ex);
+                message = "Snapshot could not be saved. Check the snapshot folder in Settings.";
             }
             Dispatcher.BeginInvoke(() =>
             {
-                try { m.ShowText(message, result.Ok ? 2600 : 4200); }
-                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+                // The new moment belongs on Home and in the gallery at once, not at next navigation.
+                FillHomeSnapshots();
+                if (_page == Page.Snapshots) SnapshotsPage.Refresh();
+                int ms = ok ? 2600 : 6000;
+                try
+                {
+                    if (_mpv == m && Stage.Visibility == Visibility.Visible) m.ShowText(message, ms);
+                    else ShowGlobalToast(message, ms, ok ? null : FloatingToast.ToastKind.Error);
+                }
+                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException)
+                {
+                    // The player went away mid-capture: the result still reaches the user.
+                    try { ShowGlobalToast(message, ms, ok ? null : FloatingToast.ToastKind.Error); }
+                    catch (Exception) { /* nowhere left to say it; the log has it */ }
+                }
             });
         });
     }
@@ -5181,7 +5229,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var item = _entries.SelectMany(en => en.Items)
             .FirstOrDefault(i => string.Equals(i.Path, source, StringComparison.OrdinalIgnoreCase));
         _launch = new LaunchArgs(new[] { source }, StartSeconds: at);
-        _pageBeforePlay = Page.Snapshots;
+        // Back returns to where Play was pressed: Home stays Home, the gallery stays the
+        // gallery, a details shelf stays on its title. Play records the current page itself.
+        if (_page != Page.Details) _detailsKey = null;
         Play(source, item, with: "lumina");
     }
 

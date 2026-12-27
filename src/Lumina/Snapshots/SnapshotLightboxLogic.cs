@@ -59,11 +59,24 @@ public static class SnapshotLightboxLogic
     public static string OverlayMeta(params string?[] parts) =>
         string.Join("  ·  ", parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
 
-    /// <summary>The honest note when Play from here cannot work, or null when it can.</summary>
-    public static string? OverlayNote(bool canReturn, bool sourceGone) =>
+    /// <summary>
+    /// Width of the info row under the photo: the photo's width, but never so narrow that the
+    /// buttons crush the title on a portrait picture, and never wider than the room available.
+    /// </summary>
+    public static double InfoWidth(double photoWidth, double availableWidth)
+    {
+        if (availableWidth <= 0) return Math.Max(0, photoWidth);
+        return Math.Min(Math.Max(photoWidth, Math.Min(520, availableWidth)), availableWidth);
+    }
+
+    /// <summary>The honest note when Play from here cannot work, or null when it can. A stream
+    /// moment knows its scene but has no file to return to; an import knows neither.</summary>
+    public static string? OverlayNote(bool canReturn, bool sourceGone, bool isStream = false) =>
         sourceGone
             ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
             : canReturn
                 ? null
-                : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
+                : isStream
+                    ? "This moment came from a stream, so there is no file to go back to. Its scene time and dialogue are recorded above."
+                    : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
 }

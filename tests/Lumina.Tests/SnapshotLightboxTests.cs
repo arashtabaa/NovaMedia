@@ -67,5 +67,20 @@ public class SnapshotLightboxTests
             SnapshotLightboxLogic.OverlayNote(canReturn: false, sourceGone: false));
         Assert.Contains("moved or been deleted",
             SnapshotLightboxLogic.OverlayNote(canReturn: true, sourceGone: true));
+        // A stream moment knows its scene; it is not an import with an unknown one.
+        Assert.Contains("from a stream",
+            SnapshotLightboxLogic.OverlayNote(canReturn: false, sourceGone: false, isStream: true));
+    }
+
+    [Fact]
+    public void InfoRowWidthClampsForPortraitPhotos()
+    {
+        // Landscape: exactly the photo's width.
+        Assert.Equal(900, SnapshotLightboxLogic.InfoWidth(900, 1000));
+        // Portrait: wider than the photo so the buttons do not crush the title.
+        Assert.Equal(520, SnapshotLightboxLogic.InfoWidth(300, 1000));
+        // Never wider than the room available, however narrow the window.
+        Assert.Equal(400, SnapshotLightboxLogic.InfoWidth(300, 400));
+        Assert.Equal(400, SnapshotLightboxLogic.InfoWidth(900, 400));
     }
 }

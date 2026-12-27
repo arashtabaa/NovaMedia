@@ -22,6 +22,11 @@ public partial class SnapshotsPage : UserControl
 {
     public event Action<Db.Snapshot>? PlayRequested;
     public event Action<string>? Notify;
+    /// <summary>A moment was deleted, favorited or relinked: the Home row must not go stale.</summary>
+    public event Action? Changed;
+
+    public bool IsLightboxOpen => Lightbox.Visibility == Visibility.Visible;
+    public bool IsMenuOpen => LbMenu.IsOpen;
 
     /// <summary>True for a moment that must stay hidden (its source is in a locked folder).</summary>
     public Func<Db.Snapshot, bool>? IsHidden { get; set; }
@@ -46,6 +51,9 @@ public partial class SnapshotsPage : UserControl
     SnapshotLightboxLogic.Zoom _dragZoom;
     int _lightboxSeq;
     long? _pendingMomentId;
+    int _pendingSeq;
+    double? _loadedAspect;
+    long _loadedAspectFor = -1;
     readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
 
     public SnapshotsPage()
@@ -70,6 +78,7 @@ public partial class SnapshotsPage : UserControl
     /// <summary>Opens the gallery, optionally filtered to one title (the details page shelf and the player menu land here).</summary>
     public void Open(string? titleFilter = null)
     {
+        _pendingMomentId = null;
         if (titleFilter != null)
         {
             _quietSearch = true;
@@ -81,44 +90,68 @@ public partial class SnapshotsPage : UserControl
         _ = ReloadAsync();
     }
 
-    public void Refresh() => _ = ReloadAsync();
-
-    /// <summary>Opens the gallery straight into one moment's large view (the Home snapshots row lands here).</summary>
-    public void OpenMoment(long momentId)
+    public void Refresh()
     {
-        _pendingMomentId = momentId;
-        _shownCount = BatchSize;
+        _pendingMomentId = null;
         _ = ReloadAsync();
     }
 
-    async Task ReloadAsync()
+    /// <summary>Opens the gallery straight into one moment's large view (the Home snapshots row lands here).
+    /// Filters are cleared first, or a leftover search could hide the very moment asked for.</summary>
+    public void OpenMoment(long momentId)
+    {
+        _quietSearch = true;
+        SearchBox.Text = "";
+        _quietSearch = false;
+        SearchHint.Visibility = Visibility.Visible;
+        ChipAll.IsChecked = true;
+        GroupAll.IsChecked = true;
+        _shownCount = BatchSize;
+        _ = ReloadAsync(momentId);
+    }
+
+    async Task ReloadAsync(long? pendingMomentId = null)
     {
         var seq = ++_reloadSeq;
-        var folder = SnapshotCaptureSettings.FromSettings().Folder;
-        var (visible, folderMissing) = await Task.Run(() =>
+        _pendingMomentId = pendingMomentId;
+        _pendingSeq = seq;
+        try
         {
-            bool missing = !Directory.Exists(folder);
-            // Recursive: flat snapshots and per-title subfolders both belong in the gallery.
-            var folderImages = missing
-                ? new List<(string, long)>()
-                : SnapshotGalleryLogic.ScanFolderImages(folder);
-            var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
-            foreach (var (path, created) in imports)
+            var folder = SnapshotCaptureSettings.FromSettings().Folder;
+            var (visible, folderMissing) = await Task.Run(() =>
             {
-                var size = SnapshotImageInfo.SizeOf(path);
-                Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+                bool missing = !Directory.Exists(folder);
+                // Recursive: flat snapshots and per-title subfolders both belong in the gallery.
+                var folderImages = missing
+                    ? new List<(string, long)>()
+                    : SnapshotGalleryLogic.ScanFolderImages(folder);
+                var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
+                foreach (var (path, created) in imports)
+                {
+                    var size = SnapshotImageInfo.SizeOf(path);
+                    Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+                }
+                if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
+                return (vis, missing);
+            });
+            if (seq != _reloadSeq) return;
+            _all = visible;
+            _folderMissing = folderMissing;
+            Render();
+            // The pending moment belongs to this reload alone: a newer Open or Refresh has
+            // already cleared it, and an older reload finishing late must not open anything.
+            if (_pendingSeq == seq && _pendingMomentId is { } pending)
+            {
+                _pendingMomentId = null;
+                if (_flat.FirstOrDefault(m => m.Id == pending) is { } moment) ShowLightbox(moment);
             }
-            if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
-            return (vis, missing);
-        });
-        if (seq != _reloadSeq) return;
-        _all = visible;
-        _folderMissing = folderMissing;
-        Render();
-        if (_pendingMomentId is { } pending)
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
         {
+            if (seq != _reloadSeq) return;
             _pendingMomentId = null;
-            if (_flat.FirstOrDefault(m => m.Id == pending) is { } moment) ShowLightbox(moment);
+            Lumina.Diagnostics.Log.Error("Snapshots could not be loaded", e);
+            Notify?.Invoke("Snapshots could not be loaded.");
         }
     }
 
@@ -295,7 +328,7 @@ public partial class SnapshotsPage : UserControl
         {
             Width = 46, Height = 46, Opacity = 0,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand, Focusable = false,
+            Cursor = Cursors.Hand, Focusable = true,
             Style = TryStyle("Lumina.Btn.Glass"),
             Content = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20, Foreground = Brushes.White },
         };
@@ -309,7 +342,7 @@ public partial class SnapshotsPage : UserControl
         {
             Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0.85,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = false,
+            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
             Style = TryStyle("Lumina.Btn.Glass"),
             Content = new Wpf.Ui.Controls.SymbolIcon
             {
@@ -343,6 +376,12 @@ public partial class SnapshotsPage : UserControl
             star.Opacity = on || moment.Favorite ? 1 : 0.85;
             image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
         }
+        // Keyboard focus on the star or play button reveals them exactly like hover does.
+        foreach (var btn in new[] { play, star })
+        {
+            btn.GotKeyboardFocus += (_, _) => Reveal(true);
+            btn.LostKeyboardFocus += (_, _) => { if (!tile.IsKeyboardFocusWithin && !tile.IsMouseOver) Reveal(false); };
+        }
         tile.MouseEnter += (_, _) => Reveal(true);
         tile.MouseLeave += (_, _) => { if (!tile.IsKeyboardFocused) Reveal(false); };
         tile.GotKeyboardFocus += (_, _) =>
@@ -360,6 +399,7 @@ public partial class SnapshotsPage : UserControl
         };
         tile.KeyDown += (_, e) =>
         {
+            if (e.OriginalSource is Button) return;   // the star and play buttons act for themselves
             if (e.Key is Key.Enter or Key.Space) { e.Handled = true; onOpen(); }
             else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
         };
@@ -423,6 +463,7 @@ public partial class SnapshotsPage : UserControl
         ReplaceLocal(updated);
         Render(keepScroll: true);
         if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated, keepZoom: true);
+        Changed?.Invoke();
     }
 
     void DeleteMoment(Db.Snapshot moment)
@@ -433,7 +474,7 @@ public partial class SnapshotsPage : UserControl
             return;
         if (!RecycleFile(moment.ImagePath))
         {
-            Notify?.Invoke("The snapshot file could not be deleted.");
+            Notify?.Invoke("The snapshot could not be moved to the Recycle Bin, so it was kept.");
             return;
         }
         Db.DeleteSnapshot(moment.Id);
@@ -446,6 +487,7 @@ public partial class SnapshotsPage : UserControl
             if (_flat.Count == 0) CloseLightbox();
             else ShowLightbox(_flat[Math.Clamp(index, 0, _flat.Count - 1)]);
         }
+        Changed?.Invoke();
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -458,7 +500,8 @@ public partial class SnapshotsPage : UserControl
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHFileOperation(ref ShFileOp op);
 
-    /// <summary>To the Recycle Bin, never a silent permanent delete. Falls back to a plain delete only if the shell refuses.</summary>
+    /// <summary>To the Recycle Bin, or not at all: a shell refusal keeps the file and is reported,
+    /// never a silent permanent delete behind the user's back.</summary>
     static bool RecycleFile(string path)
     {
         try
@@ -470,9 +513,7 @@ public partial class SnapshotsPage : UserControl
                 From = path + "\0\0",
                 Flags = 0x40 | 0x10 | 0x400, // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI
             };
-            if (SHFileOperation(ref op) == 0 && !File.Exists(path)) return true;
-            File.Delete(path);
-            return !File.Exists(path);
+            return SHFileOperation(ref op) == 0 && !File.Exists(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
@@ -518,13 +559,23 @@ public partial class SnapshotsPage : UserControl
         bool sourceGone = moment.CanReturn && !File.Exists(moment.SourcePath);
         LbPlay.Visibility = moment.CanReturn && !sourceGone ? Visibility.Visible : Visibility.Collapsed;
         LbLocate.Visibility = sourceGone ? Visibility.Visible : Visibility.Collapsed;
-        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone);
+        // A recorded scene with no source file came from a stream; no scene at all is an import.
+        bool isStream = !moment.CanReturn && moment.PositionSec != null && !string.IsNullOrWhiteSpace(moment.Title);
+        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone, isStream);
         LbMissing.Visibility = note != null ? Visibility.Visible : Visibility.Collapsed;
         LbMissing.Text = note ?? "";
         LbFavorite.Header = moment.Favorite ? "Remove from favorites" : "Add to favorites";
         int i = _flat.FindIndex(m => m.Id == moment.Id);
         PrevBtn.Visibility = i > 0 ? Visibility.Visible : Visibility.Collapsed;
         NextBtn.Visibility = i >= 0 && i < _flat.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
+        // Stepping can collapse the very button that had focus (Prev at the first moment, Play
+        // for an import): hand focus to a visible control instead of dropping it entirely.
+        if (Keyboard.FocusedElement is FrameworkElement focused && Lightbox.IsAncestorOf(focused)
+            && focused.Visibility != Visibility.Visible)
+        {
+            if (LbPlay.Visibility == Visibility.Visible) LbPlay.Focus();
+            else CloseBtn.Focus();
+        }
     }
 
     async Task LoadLightboxAsync(Db.Snapshot moment, int seq)
@@ -533,7 +584,19 @@ public partial class SnapshotsPage : UserControl
             Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 2560, CultureInfo.InvariantCulture) as ImageSource);
         if (seq != _lightboxSeq) return;
         if (main == null) LbNoImage.Visibility = Visibility.Visible;
-        else LightboxImage.Source = main;
+        else
+        {
+            LightboxImage.Source = main;
+            // The loaded bitmap is the truth about the picture's shape; the recorded size can
+            // be missing or stale, and a wrong aspect would stretch the photo.
+            if (main is BitmapSource bmp && bmp.PixelHeight > 0)
+            {
+                _loadedAspect = (double)bmp.PixelWidth / bmp.PixelHeight;
+                _loadedAspectFor = moment.Id;
+                LayoutPhoto();
+                ApplyZoom();
+            }
+        }
     }
 
     /// <summary>Restrained crossfade between moments, following the app motion tokens; instant when Windows animation is off.</summary>
@@ -551,13 +614,13 @@ public partial class SnapshotsPage : UserControl
     void LayoutPhoto()
     {
         if (_lightboxMoment is not { } m || Stage.ActualWidth < 50 || Stage.ActualHeight < 50) return;
-        double aspect = Math.Clamp(m.Aspect, 0.2, 5);
+        double aspect = Math.Clamp(_loadedAspectFor == m.Id && _loadedAspect is { } loaded ? loaded : m.Aspect, 0.2, 5);
         _fitW = Math.Min(Stage.ActualWidth, Stage.ActualHeight * aspect);
         _fitH = _fitW / aspect;
         PhotoFrame.Width = _fitW;
         PhotoFrame.Height = _fitH;
         PhotoInner.Clip = new RectangleGeometry(new Rect(0, 0, _fitW, _fitH), 14, 14);
-        LbInfo.Width = _fitW;   // the info row never spills past the photo
+        LbInfo.Width = SnapshotLightboxLogic.InfoWidth(_fitW, Stage.ActualWidth);
     }
 
     void ApplyZoom()
@@ -677,8 +740,9 @@ public partial class SnapshotsPage : UserControl
                 Clipboard.SetImage(bmp);
                 Notify?.Invoke("Snapshot copied.");
             }
+            else Notify?.Invoke("The snapshot could not be copied.");
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException or IOException or ArgumentException)
         {
             Notify?.Invoke("The snapshot could not be copied.");
         }
@@ -686,7 +750,20 @@ public partial class SnapshotsPage : UserControl
 
     void OnReveal(object sender, RoutedEventArgs e)
     {
-        if (_lightboxMoment is { } m) Lumina.Windows.Explorer.Reveal(m.ImagePath);
+        if (_lightboxMoment is not { } m) return;
+        try
+        {
+            if (!Lumina.Windows.Explorer.CanReveal(m.ImagePath))
+            {
+                Notify?.Invoke("The snapshot file is not there right now.");
+                return;
+            }
+            Lumina.Windows.Explorer.Reveal(m.ImagePath);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Notify?.Invoke("The snapshot folder could not be opened.");
+        }
     }
 
     void OnFavorite(object sender, RoutedEventArgs e)
@@ -713,14 +790,39 @@ public partial class SnapshotsPage : UserControl
         ReplaceLocal(updated);
         Render(keepScroll: true);
         FillLightbox(updated);
+        Changed?.Invoke();
     }
 
     // ---------- keyboard ----------
 
+    /// <summary>Esc in the large view: reset zoom first, then close. True when it was consumed.</summary>
+    public bool HandleEscape()
+    {
+        if (!IsLightboxOpen || LbMenu.IsOpen) return false;
+        if (!_zoom.IsFit) { _zoom = SnapshotLightboxLogic.Zoom.Fit; ApplyZoom(); }
+        else CloseLightbox();
+        return true;
+    }
+
     void OnPageKey(object sender, KeyEventArgs e)
     {
+        if (LbMenu.IsOpen) return;   // keys belong to the overflow menu while it is up
         if (Lightbox.Visibility == Visibility.Visible)
         {
+            if (e.Key == Key.Tab)
+            {
+                // Focus stays inside the large view while it is open.
+                var stops = new FrameworkElement[] { PrevBtn, NextBtn, CloseBtn, LbLocate, LbPlay, LbMore }
+                    .Where(b => b.Visibility == Visibility.Visible && b.IsEnabled).ToList();
+                if (stops.Count > 0)
+                {
+                    int at = stops.FindIndex(b => b.IsKeyboardFocused);
+                    bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+                    stops[at < 0 ? 0 : (at + (back ? stops.Count - 1 : 1)) % stops.Count].Focus();
+                }
+                e.Handled = true;
+                return;
+            }
             switch (e.Key)
             {
                 case Key.Escape:
