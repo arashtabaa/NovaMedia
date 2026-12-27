@@ -385,11 +385,14 @@ public sealed class FontPickerDialog : Window
     }
 
     /// <summary>The shared row look, plus a visible selected state and rows named by font for screen readers.</summary>
-    static Style RowContainerStyle()
-    {
-        const string xaml = @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+    static Style RowContainerStyle() =>
+        (Style)System.Windows.Markup.XamlReader.Parse(RowContainerStyleXaml);
+
+    // Runtime-parsed XAML has no assembly context of its own, so the clr-namespace must name
+    // the assembly; without it the FocusMode.Keyboard Condition throws and the picker never opens.
+    internal const string RowContainerStyleXaml = @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
     xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
-    xmlns:app='clr-namespace:Lumina'
+    xmlns:app='clr-namespace:Lumina;assembly=NovaMedia'
     TargetType='ListBoxItem' BasedOn='{StaticResource Lumina.Row.Item}'>
   <Setter Property='AutomationProperties.Name' Value='{Binding Name}' />
   <Setter Property='Template'>
@@ -418,8 +421,6 @@ public sealed class FontPickerDialog : Window
     </Setter.Value>
   </Setter>
 </Style>";
-        return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
-    }
 
     static DataTemplate RowTemplate()
     {
