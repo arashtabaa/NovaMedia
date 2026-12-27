@@ -1,0 +1,81 @@
+name: Preview build (PR #3)
+
+# One-off preview build so the actual PR #3 UI can be run and screenshotted on a real PC.
+# Lives only on the preview/screenshots-2026-12-27 branch; never part of the PR itself.
+# No API keys are baked in (-p:NoBakedKeys=true) and the voice model is not bundled.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Get libmpv (zhongfly mpv-dev x86_64, latest release)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ "User-Agent" = "novamedia-preview-build" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+          $release = Invoke-RestMethod "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
+          $asset = $release.assets |
+            Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } |
+            Select-Object -First 1
+          if (-not $asset) { throw "mpv-dev-x86_64 asset not found in latest zhongfly release $($release.tag_name)" }
+          Write-Host "libmpv asset: $($asset.name)"
+          $archive = Join-Path $env:RUNNER_TEMP "libmpv.7z"
+          Invoke-WebRequest $asset.browser_download_url -OutFile $archive -Headers $headers
+          $dest = Join-Path $env:RUNNER_TEMP "libmpv-extract"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          7z x $archive "-o$dest" -y | Out-Null
+          $dll = Get-ChildItem $dest -Recurse -Filter libmpv-2.dll | Select-Object -First 1
+          if (-not $dll) { throw "libmpv-2.dll not found in the archive" }
+          New-Item -ItemType Directory -Force third_party/libmpv | Out-Null
+          Copy-Item $dll.FullName third_party/libmpv/libmpv-2.dll
+          Write-Host "libmpv-2.dll: $((Get-Item third_party/libmpv/libmpv-2.dll).Length) bytes"
+
+      - name: Publish (self-contained win-x64, no baked keys)
+        shell: pwsh
+        run: |
+          dotnet publish src/Lumina -c Release -r win-x64 --self-contained true -p:NoBakedKeys=true -p:NoFonts=false -o publish --nologo
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+      - name: Verify publish output and add portable marker
+        shell: pwsh
+        run: |
+          $required = @(
+            "publish/NovaMedia.exe",
+            "publish/libmpv-2.dll",
+            "publish/mpv.conf",
+            "publish/scripts/lumina-osc.lua"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "Missing from publish output: $f" }
+            Write-Host "OK $f ($((Get-Item $f).Length) bytes)"
+          }
+          # portable.txt keeps all app data beside the exe, so the preview never touches the installed app's data.
+          New-Item -ItemType File -Force publish/portable.txt | Out-Null
+
+      - name: Zip the preview
+        shell: pwsh
+        run: |
+          Compress-Archive -Path publish/* -DestinationPath NovaMedia-Preview-PR3-2026-12-27.zip -Force
+          $zip = Get-Item NovaMedia-Preview-PR3-2026-12-27.zip
+          Write-Host "Zip: $($zip.FullName) ($($zip.Length) bytes)"
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaMedia-Preview-PR3-2026-12-27
+          path: NovaMedia-Preview-PR3-2026-12-27.zip
+          if-no-files-found: error
