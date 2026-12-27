@@ -22,6 +22,7 @@ public partial class DiscoverDetailsView : UserControl
     public event Action? TrailerCancelRequested;
 
     bool _trailerLoading;
+    bool _detailLoaded;
 
     CatalogItem? _seedItem;
     CatalogDetail? _detail;
@@ -62,6 +63,7 @@ public partial class DiscoverDetailsView : UserControl
         bool isNewTitle = _seedItem?.Key != item.Key;
         _seedItem = item;
         _detail = null;
+        _detailLoaded = false;
         _localMatch = null;
         SmoothScroll.SnapTo(Scroller, 0);
 
@@ -152,6 +154,7 @@ public partial class DiscoverDetailsView : UserControl
             _detail = detail;
             _localMatch = CatalogService.FindLocalMatch(detail.Item);
             PopulateHeader(detail.Item, detail, logoPath);
+            _detailLoaded = true;
             PopulateCast(detail.Cast, ct);
             _ = PopulateSeasonsAsync(detail, ct); // episodes are collapsed by default — don't delay hero reveal!
 
@@ -167,6 +170,7 @@ public partial class DiscoverDetailsView : UserControl
         {
             if (ct.IsCancellationRequested) return;
             LoadingView.Visibility = Visibility.Collapsed;
+            _detailLoaded = true;
             ErrorText.Text = ex is HttpRequestException hre && hre.StatusCode != null
                 ? $"Could not load details (HTTP {(int)hre.StatusCode})."
                 : "Could not load details right now. Check your connection.";
@@ -337,7 +341,7 @@ public partial class DiscoverDetailsView : UserControl
         catch { }
     }
 
-    /// <summary>Focuses Watch Trailer when available, otherwise Play from Library or Back.</summary>
+    /// <summary>Focuses Watch Trailer when available, otherwise Play from Library, or Back once details have loaded.</summary>
     public bool FocusPrimaryAction()
     {
         if (TrailerBtn.IsVisible && TrailerBtn.IsEnabled)
@@ -352,6 +356,8 @@ public partial class DiscoverDetailsView : UserControl
             System.Windows.Input.Keyboard.Focus(PlayLocalBtn);
             return true;
         }
+        // Avoid flashing focus on "Back to Discover" while details/TrailerKey are still loading.
+        if (!_detailLoaded) return false;
         BackBtn.Focus();
         System.Windows.Input.Keyboard.Focus(BackBtn);
         return true;

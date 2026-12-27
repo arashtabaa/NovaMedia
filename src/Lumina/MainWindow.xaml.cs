@@ -382,7 +382,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void FitBillboard()
     {
         if (Billboard.Visibility != Visibility.Visible || ActualHeight <= 0 || ActualWidth <= 0) return;
-        Billboard.Height = Math.Clamp(Math.Min(ActualHeight * 0.75, ActualWidth * 0.48), 420, 700);
+        Billboard.Height = Math.Max(420, ActualHeight);
     }
 
     void UpdateBillboardPlayback() =>

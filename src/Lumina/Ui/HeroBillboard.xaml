@@ -151,9 +151,8 @@
         <Border Panel.ZIndex="1" IsHitTestVisible="False">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                    <GradientStop Color="{DynamicResource Lumina.Color.BgA90}" Offset="0" />
-                    <GradientStop Color="{DynamicResource Lumina.Color.BgA60}" Offset="0.32" />
-                    <GradientStop Color="{DynamicResource Lumina.Color.BgA0}" Offset="0.68" />
+                    <GradientStop Color="{DynamicResource Lumina.Color.BgA60}" Offset="0" />
+                    <GradientStop Color="{DynamicResource Lumina.Color.BgA0}" Offset="0.46" />
                 </LinearGradientBrush>
             </Border.Background>
         </Border>
