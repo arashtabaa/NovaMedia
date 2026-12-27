@@ -6,6 +6,10 @@ name: Preview build (PR #3)
 
 on:
   workflow_dispatch:
+  # workflow_dispatch only resolves workflows that exist on the fork's default branch,
+  # so pushes to this preview branch trigger the build instead.
+  push:
+    branches: [preview/screenshots-2026-12-27]
 
 permissions:
   contents: read
