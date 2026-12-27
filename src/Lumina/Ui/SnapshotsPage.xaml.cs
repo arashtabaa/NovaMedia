@@ -45,7 +45,7 @@ public partial class SnapshotsPage : UserControl
     Point _dragStart;
     SnapshotLightboxLogic.Zoom _dragZoom;
     int _lightboxSeq;
-    readonly System.Windows.Threading.DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
+    long? _pendingMomentId;
     readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
 
     public SnapshotsPage()
@@ -62,7 +62,6 @@ public partial class SnapshotsPage : UserControl
             }
         };
         PreviewKeyDown += OnPageKey;
-        _idleTimer.Tick += (_, _) => { _idleTimer.Stop(); FadeChrome(show: false); };
         Stage.SizeChanged += (_, _) => { LayoutPhoto(); ApplyZoom(); };
     }
 
@@ -83,6 +82,14 @@ public partial class SnapshotsPage : UserControl
     }
 
     public void Refresh() => _ = ReloadAsync();
+
+    /// <summary>Opens the gallery straight into one moment's large view (the Home snapshots row lands here).</summary>
+    public void OpenMoment(long momentId)
+    {
+        _pendingMomentId = momentId;
+        _shownCount = BatchSize;
+        _ = ReloadAsync();
+    }
 
     async Task ReloadAsync()
     {
@@ -108,6 +115,11 @@ public partial class SnapshotsPage : UserControl
         _all = visible;
         _folderMissing = folderMissing;
         Render();
+        if (_pendingMomentId is { } pending)
+        {
+            _pendingMomentId = null;
+            if (_flat.FirstOrDefault(m => m.Id == pending) is { } moment) ShowLightbox(moment);
+        }
     }
 
     // ---------- rendering ----------
@@ -289,12 +301,13 @@ public partial class SnapshotsPage : UserControl
         };
         System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
         play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
+        play.IsHitTestVisible = false;
         play.Click += (_, e) => { e.Handled = true; onPlay(); };
         grid.Children.Add(play);
 
         var star = new Button
         {
-            Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0,
+            Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0.85,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = false,
             Style = TryStyle("Lumina.Btn.Glass"),
@@ -305,6 +318,7 @@ public partial class SnapshotsPage : UserControl
             },
         };
         System.Windows.Automation.AutomationProperties.SetName(star, moment.Favorite ? "Remove from favorites" : "Add to favorites");
+        star.ToolTip = moment.Favorite ? "Favorited" : "Add to favorites";
         star.Click += (_, e) => { e.Handled = true; onFavorite(); };
         grid.Children.Add(star);
 
@@ -325,7 +339,8 @@ public partial class SnapshotsPage : UserControl
         {
             overlay.Opacity = on ? 1 : 0;
             play.Opacity = on ? 1 : 0;
-            if (!moment.Favorite) star.Opacity = on ? 1 : 0;
+            play.IsHitTestVisible = on;
+            star.Opacity = on || moment.Favorite ? 1 : 0.85;
             image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
         }
         tile.MouseEnter += (_, _) => Reveal(true);
@@ -469,7 +484,6 @@ public partial class SnapshotsPage : UserControl
         _lightboxMoment = moment;
         Lightbox.Visibility = Visibility.Visible;
         FillLightbox(moment);
-        ShowChrome();
         if (LbPlay.Visibility == Visibility.Visible) LbPlay.Focus();
         else CloseBtn.Focus();
     }
@@ -482,7 +496,6 @@ public partial class SnapshotsPage : UserControl
         bool imageThere = File.Exists(moment.ImagePath);
         LbNoImage.Visibility = imageThere ? Visibility.Collapsed : Visibility.Visible;
         LightboxImage.Source = null;
-        BackdropImage.Source = null;
         if (imageThere) _ = LoadLightboxAsync(moment, seq);
         LayoutPhoto();
         ApplyZoom();
@@ -508,18 +521,10 @@ public partial class SnapshotsPage : UserControl
         var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone);
         LbMissing.Visibility = note != null ? Visibility.Visible : Visibility.Collapsed;
         LbMissing.Text = note ?? "";
-        LbFavoriteIcon.Filled = moment.Favorite;
-        LbFavoriteIcon.Foreground = moment.Favorite
-            ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White;
-        System.Windows.Automation.AutomationProperties.SetName(LbFavorite,
-            moment.Favorite ? "Remove from favorites" : "Add to favorites");
-        LbFavorite.ToolTip = moment.Favorite ? "Favorited" : "Favorite";
+        LbFavorite.Header = moment.Favorite ? "Remove from favorites" : "Add to favorites";
         int i = _flat.FindIndex(m => m.Id == moment.Id);
         PrevBtn.Visibility = i > 0 ? Visibility.Visible : Visibility.Collapsed;
         NextBtn.Visibility = i >= 0 && i < _flat.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
-        LbCounter.Text = SnapshotLightboxLogic.Counter(i, _flat.Count);
-        LbCounterChip.Visibility = _flat.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        BuildFilmstrip(i);
     }
 
     async Task LoadLightboxAsync(Db.Snapshot moment, int seq)
@@ -529,9 +534,6 @@ public partial class SnapshotsPage : UserControl
         if (seq != _lightboxSeq) return;
         if (main == null) LbNoImage.Visibility = Visibility.Visible;
         else LightboxImage.Source = main;
-        var backdrop = await Task.Run(() =>
-            Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 640, CultureInfo.InvariantCulture) as ImageSource);
-        if (seq == _lightboxSeq) BackdropImage.Source = backdrop;
     }
 
     /// <summary>Restrained crossfade between moments, following the app motion tokens; instant when Windows animation is off.</summary>
@@ -555,6 +557,7 @@ public partial class SnapshotsPage : UserControl
         PhotoFrame.Width = _fitW;
         PhotoFrame.Height = _fitH;
         PhotoInner.Clip = new RectangleGeometry(new Rect(0, 0, _fitW, _fitH), 14, 14);
+        LbInfo.Width = _fitW;   // the info row never spills past the photo
     }
 
     void ApplyZoom()
@@ -567,71 +570,6 @@ public partial class SnapshotsPage : UserControl
         Stage.Cursor = _zoom.IsFit ? Cursors.Arrow : _dragging ? Cursors.SizeAll : Cursors.Hand;
     }
 
-    void BuildFilmstrip(int current)
-    {
-        LbStrip.Children.Clear();
-        var (start, count) = SnapshotLightboxLogic.FilmstripWindow(_flat.Count, current);
-        LbStripHost.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        for (int k = start; k < start + count; k++)
-        {
-            var moment = _flat[k];
-            bool isCurrent = k == current;
-            var image = new Image { Stretch = Stretch.UniformToFill };
-            _ = LoadThumbAsync(image, moment.ImagePath, 320);
-            var thumb = new Border
-            {
-                Width = 96, Height = 54, Margin = new Thickness(4, 0, 4, 0),
-                CornerRadius = new CornerRadius(10), ClipToBounds = true,
-                Background = (Brush?)FindResource("Lumina.Brush.Surface") ?? Brushes.Black,
-                BorderThickness = new Thickness(2),
-                BorderBrush = isCurrent
-                    ? (Brush?)FindResource("Lumina.Brush.Accent") ?? Brushes.White
-                    : Brushes.Transparent,
-                Opacity = isCurrent ? 1 : 0.55,
-                Cursor = Cursors.Hand, Child = image, Tag = moment,
-                ToolTip = SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath),
-            };
-            thumb.Clip = new RectangleGeometry(new Rect(0, 0, 96, 54), 10, 10);
-            System.Windows.Automation.AutomationProperties.SetName(thumb,
-                "Snapshot " + (k + 1) + ": " + SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath));
-            thumb.MouseEnter += (_, _) => thumb.Opacity = 1;
-            thumb.MouseLeave += (_, _) => thumb.Opacity = isCurrent ? 1 : 0.55;
-            thumb.MouseLeftButtonUp += (_, e) => { e.Handled = true; FillLightbox(moment); ShowChrome(); };
-            LbStrip.Children.Add(thumb);
-        }
-    }
-
-    // ---------- chrome fade, like the player ----------
-
-    UIElement[] ChromeElements => new UIElement[] { PrevBtn, NextBtn, CloseBtn, LbCounterChip, LbActions, LbStripHost };
-
-    void ShowChrome()
-    {
-        FadeChrome(show: true);
-        _idleTimer.Stop();
-        if (Lightbox.Visibility == Visibility.Visible) _idleTimer.Start();
-    }
-
-    void FadeChrome(bool show)
-    {
-        // Never hide controls from someone navigating by keyboard.
-        if (!show && Lightbox.IsKeyboardFocusWithin) return;
-        foreach (var el in ChromeElements)
-        {
-            el.IsHitTestVisible = show;
-            if (!SystemParameters.ClientAreaAnimation) { el.Opacity = show ? 1 : 0; continue; }
-            el.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(show ? 1 : 0, new Duration(TimeSpan.FromMilliseconds(200))));
-        }
-    }
-
-    void OnLightboxMouseMove(object sender, MouseEventArgs e) => ShowChrome();
-    void OnLightboxMouseLeave(object sender, MouseEventArgs e) { _idleTimer.Stop(); FadeChrome(show: false); }
-
-    void OnDeleteHover(object sender, MouseEventArgs e) =>
-        LbDeleteIcon.Foreground = (Brush?)FindResource("Lumina.Brush.Danger") ?? Brushes.White;
-    void OnDeleteLeave(object sender, MouseEventArgs e) => LbDeleteIcon.Foreground = Brushes.White;
-
     // ---------- zoom and pan ----------
 
     void OnStageWheel(object sender, MouseWheelEventArgs e)
@@ -641,7 +579,6 @@ public partial class SnapshotsPage : UserControl
             p.X - Stage.ActualWidth / 2, p.Y - Stage.ActualHeight / 2,
             _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
         ApplyZoom();
-        ShowChrome();
         e.Handled = true;
     }
 
@@ -701,7 +638,6 @@ public partial class SnapshotsPage : UserControl
 
     void CloseLightbox()
     {
-        _idleTimer.Stop();
         _zoom = SnapshotLightboxLogic.Zoom.Fit;
         Lightbox.Visibility = Visibility.Collapsed;
         if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)) tile.Focus();
@@ -712,10 +648,14 @@ public partial class SnapshotsPage : UserControl
     {
         if (_lightboxMoment is not { } m) return;
         int i = _flat.FindIndex(x => x.Id == m.Id) + dir;
-        if (i >= 0 && i < _flat.Count) { FillLightbox(_flat[i]); ShowChrome(); }
+        if (i >= 0 && i < _flat.Count) FillLightbox(_flat[i]);
     }
 
-    void OnLightboxBackdrop(object sender, MouseButtonEventArgs e) => CloseLightbox();
+    void OnMore(object sender, RoutedEventArgs e)
+    {
+        LbMenu.PlacementTarget = LbMore;
+        LbMenu.IsOpen = true;
+    }
     void OnCloseLightbox(object sender, RoutedEventArgs e) => CloseLightbox();
     void OnPrev(object sender, RoutedEventArgs e) => StepLightbox(-1);
     void OnNext(object sender, RoutedEventArgs e) => StepLightbox(1);

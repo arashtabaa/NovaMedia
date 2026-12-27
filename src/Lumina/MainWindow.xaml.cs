@@ -396,7 +396,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void FitBillboard()
     {
         if (Billboard.Visibility != Visibility.Visible || ActualHeight <= 0 || ActualWidth <= 0) return;
-        Billboard.Height = Math.Max(420, ActualHeight);
+        var full = string.Equals(AppSettings.Get("interface.bannerHeight"), "full", StringComparison.OrdinalIgnoreCase);
+        Billboard.Height = full
+            ? Math.Max(420, ActualHeight)
+            : Math.Clamp(Math.Min(ActualHeight * 0.75, ActualWidth * 0.48), 420, 700);
     }
 
     void UpdateBillboardPlayback() =>
@@ -2980,6 +2983,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ShelfShowGenres.SetItems(HomeShelves.Genres(_entries, "show"));
         ShelfTopRated.SetItems(HomeShelves.TopRated(_entries, "movie"));
         ShelfRecent.SetItems(LibraryEntry.RecentlyAdded(_entries));
+        FillHomeSnapshots();
         // Shelves that would only repeat the one above are left out; the tiles still lead to the full lists.
         ShelfUnwatched.SetItems(unwatched.Count < _entries.Count ? unwatched.Take(20) : Array.Empty<LibraryEntry>());
         var big = _entries.Count > 8;
@@ -2989,6 +2993,41 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ArrangeHome();
         FitBillboard();
         UpdateBillboardPlayback();
+    }
+
+    /// <summary>Recent snapshots on Home, newest first; the row hides itself when there are none.</summary>
+    void FillHomeSnapshots()
+    {
+        HomeSnapshotTiles.Children.Clear();
+        List<Db.Snapshot> moments;
+        try
+        {
+            moments = Db.Snapshots()
+                .Where(m => File.Exists(m.ImagePath) && !IsLockedPath(m.SourcePath ?? ""))
+                .Take(12).ToList();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { moments = new List<Db.Snapshot>(); }
+        HomeSnapshots.Visibility = moments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var moment in moments)
+        {
+            var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+                onOpen: () => { SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(moment.Id); },
+                onPlay: () => PlayFromSnapshot(moment),
+                onFavorite: () =>
+                {
+                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
+                    FillHomeSnapshots();
+                });
+            tile.Margin = new Thickness(0, 0, 10, 0);
+            HomeSnapshotTiles.Children.Add(tile);
+        }
+    }
+
+    void OnHomeSnapshotsSeeAll(object sender, RoutedEventArgs e)
+    {
+        SetNav("snapshots");
+        ShowPage(Page.Snapshots);
+        SnapshotsPage.Open();
     }
 
     void RefreshBillboard()
@@ -3090,7 +3129,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var shelves = new Dictionary<string, FrameworkElement>
         {
             ["favourites"] = ShelfFavourites, ["collections"] = ShelfCollections, ["recent"] = ShelfRecent, ["filmgenres"] = ShelfFilmGenres,
-            ["showgenres"] = ShelfShowGenres, ["unwatched"] = ShelfUnwatched, ["toprated"] = ShelfTopRated, ["movies"] = ShelfMovies, ["shows"] = ShelfShows,
+            ["showgenres"] = ShelfShowGenres, ["unwatched"] = ShelfUnwatched, ["toprated"] = ShelfTopRated, ["movies"] = ShelfMovies, ["shows"] = ShelfShows, ["snapshots"] = HomeSnapshots,
         };
         var (order, hidden) = HomeLayout.Parse(AppSettings.Get("interface.homeRows"));
         var desired = order.Where(id => !hidden.Contains(id)).Select(id => shelves[id]).ToList();
@@ -3948,6 +3987,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 }
                 break;
             case "interface.homeSize": case "interface.homeGenreSize": ApplyHomeSize(); break;
+            case "interface.bannerHeight": FitBillboard(); break;
             case "voice.enabled": case "voice.mode": case "voice.pttKey": case "voice.sensitivity": case "voice.commands": case "voice.appCommands": ApplyVoiceSettings(); break;
             case "voice.micIndex": ApplyVoiceSettings(); _micMonitor.SwitchDeviceIfRunning(SelectedMicIndex()); break;
             case "interface.librarySort": case "interface.libraryView": case "interface.gridSize": ApplyLibraryView(); if (_page == Page.Library) RenderLibrary(); break;
@@ -4238,6 +4278,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-subs-pick": _ = PickSubs(m, path, item); break;
                         case "lumina-substyle": if (a.Length > 3) SaveSubStyle(path, a[1], a[2], a[3]); break;
                         case "lumina-sub-track": ApplySubBidiAsync(m); break;
+                        case "lumina-dual": SaveDualChoice(m, path, a); break;
+                        case "lumina-dual-swap": ApplySubBidiAsync(m); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
                         case "lumina-record": ToggleRecording(m, path, item); break;
@@ -4280,7 +4322,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-exit-fullscreen": Stop(); break;   // Esc: return directly to the previous page without leaving fullscreen
                     }
                 });
-                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); } });
+                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); } });
                 m.EndFile += (reason, error) => { if (reason == 4) Dispatcher.BeginInvoke(() => PlaybackFailed(m, path, error)); };
                 // Resume unless it was watched through or barely started.
                 var start = opts?.StartSeconds ?? (item is { Watched: false, Position: > 5 } && AppSettings.Get("playback.resume") == "always" ? item.Position : 0);
@@ -4479,6 +4521,56 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
             }
         });
+    }
+
+    /// <summary>The player menu picked (or cleared) the second subtitle track: remember it for this video.</summary>
+    void SaveDualChoice(Mpv m, string path, string[] a)
+    {
+        try
+        {
+            if (a.Length > 1 && int.TryParse(a[1], out var id))
+            {
+                AppSettings.Set("subtitles.dual", "true");
+                DualSubtitleStore.Save(path, new SubTrackChoice(id,
+                    a.Length > 2 && a[2].Length > 0 ? a[2] : null,
+                    a.Length > 3 && a[3].Length > 0 ? a[3] : null,
+                    a.Length > 4 && a[4].Length > 0 ? a[4] : null));
+            }
+            else DualSubtitleStore.Save(path, null);
+            ApplySubBidiAsync(m);
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the second subtitle", e); }
+    }
+
+    /// <summary>
+    /// Dual subtitles on file load: off means no secondary track at all (existing users see no change);
+    /// on restores this video's remembered second track above the main one.
+    /// </summary>
+    void ApplyDualSubtitles(Mpv m, string path)
+    {
+        try
+        {
+            if (!AppSettings.Bool("subtitles.dual")) { m.Set("secondary-sid", "no"); return; }
+            var remembered = DualSubtitleStore.Load(path);
+            if (remembered == null) return;
+            var tracks = new List<SubTrackChoice>();
+            if (int.TryParse(m.Get("track-list/count"), out var n))
+                for (int i = 0; i < n; i++)
+                {
+                    if (m.Get($"track-list/{i}/type") != "sub") continue;
+                    if (!int.TryParse(m.Get($"track-list/{i}/id"), out var id)) continue;
+                    tracks.Add(new SubTrackChoice(id, m.Get($"track-list/{i}/lang"),
+                        m.Get($"track-list/{i}/title"), m.Get($"track-list/{i}/external-filename")));
+                }
+            int? primary = int.TryParse(m.Get("sid"), out var sid) ? sid : null;
+            if (DualSubtitles.ChooseSecondary(tracks, primary, remembered) is { } secondary)
+            {
+                m.Set("secondary-sid", secondary.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                m.Set("secondary-sub-visibility", "yes");
+                ApplySubBidiAsync(m);
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { }
     }
 
     void ApplySubStyle(Mpv m, string path)
@@ -4878,20 +4970,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var result = SnapshotCapture.Capture(
                 args => m.Command(args), (name, value) => m.Set(name, value), settings, source, takenAt);
+            string message = result.Message;
             if (result.Ok && result.ImagePath is { } image)
             {
                 var size = SnapshotImageInfo.SizeOf(image);
-                try
+                bool recorded = false;
+                for (int attempt = 0; attempt < 2 && !recorded; attempt++)
                 {
-                    Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
-                        source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
-                        new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                    try
+                    {
+                        Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
+                            source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
+                            new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                        recorded = true;
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException ex)
+                    {
+                        Lumina.Diagnostics.Log.Error("Snapshot moment could not be recorded", ex);
+                        Thread.Sleep(150);
+                    }
                 }
-                catch (Microsoft.Data.Sqlite.SqliteException) { /* the picture is saved; the gallery import will adopt it */ }
+                // Never silent: a picture without its moment has no Play from here, and the user should know.
+                if (!recorded) message += " The scene could not be recorded, so Play from here will not work for this one.";
             }
             Dispatcher.BeginInvoke(() =>
             {
-                try { m.ShowText(result.Message, result.Ok ? 2600 : 4200); }
+                try { m.ShowText(message, result.Ok ? 2600 : 4200); }
                 catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
             });
         });
@@ -7418,8 +7522,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void OnDragStrip(object sender, MouseButtonEventArgs e)
     {
-        if (e.ClickCount == 2 && ResizeMode != ResizeMode.NoResize) WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        else if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        if (_fs.On) return;   // a fullscreen window does not drag
+        if (!DragZone.IsEmptyArea(e.OriginalSource as DependencyObject)) return;   // nav pills and buttons keep their clicks
+        if (e.ClickCount == 2 && ResizeMode != ResizeMode.NoResize)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+        if (e.ButtonState != MouseButtonState.Pressed) return;
+        if (WindowState == WindowState.Maximized)
+        {
+            // DragMove does nothing on a maximized window, which reads as "the window cannot be moved".
+            // Restore it under the cursor first, keeping the cursor at the same fraction of the width.
+            var cursor = PointToScreen(e.GetPosition(this));
+            double fraction = ActualWidth > 0 ? e.GetPosition(this).X / ActualWidth : 0.5;
+            WindowState = WindowState.Normal;
+            Left = cursor.X - RestoreBounds.Width * fraction;
+            Top = cursor.Y - 12;
+        }
+        try { DragMove(); }
+        catch (InvalidOperationException) { /* the button was released before the drag began */ }
     }
 
     /// <summary>The empty part of a page's header drags the window like the strip above it.</summary>
@@ -7465,10 +7587,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void Stop()
     {
         _queue.Clear(); // the user left the player: the queue was for this viewing
+        // Cover the airspace gap: the mpv hwnd dies in StopPlayback and the page paints after,
+        // which used to flash white for a frame. The cover is the app background, so Back stays dark.
+        TransitionCover.Visibility = Visibility.Visible;
         StopPlayback();
         Refresh();
         // Back to the page playback started from, with fresh progress and watched marks.
         if (_detailsKey != null) ShowDetails(_detailsKey);
         else ShowPage(_pageBeforePlay, animate: false);
+        Dispatcher.BeginInvoke(() => TransitionCover.Visibility = Visibility.Collapsed,
+            System.Windows.Threading.DispatcherPriority.Render);
     }
 }

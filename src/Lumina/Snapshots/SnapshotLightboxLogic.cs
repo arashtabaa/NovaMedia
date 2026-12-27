@@ -3,8 +3,8 @@ using System.IO;
 namespace Lumina.Snapshots;
 
 /// <summary>
-/// Pure math and text for the cinematic snapshot large view: zoom toward the cursor, pan clamping,
-/// the filmstrip window, the counter, and which lines the bottom overlay carries. Tested without a window.
+/// Pure math and text for the snapshot large view: zoom toward the cursor, pan clamping,
+/// and which lines the info row carries. Tested without a window.
 /// </summary>
 public static class SnapshotLightboxLogic
 {
@@ -49,19 +49,6 @@ public static class SnapshotLightboxLogic
     public static double ActualScale(double naturalWidth, double fitWidth) =>
         naturalWidth > 0 && fitWidth > 0 ? ClampScale(naturalWidth / fitWidth) : 2;
 
-    /// <summary>The slice of the filmstrip to show: at most max thumbs, centred on current, clamped at the ends.</summary>
-    public static (int Start, int Count) FilmstripWindow(int total, int index, int max = 9)
-    {
-        if (total <= 0 || max <= 0) return (0, 0);
-        int count = Math.Min(total, max);
-        int start = Math.Clamp(index - count / 2, 0, total - count);
-        return (start, count);
-    }
-
-    /// <summary>"2 / 3", or empty when there is nothing to count.</summary>
-    public static string Counter(int index, int total) =>
-        total > 0 && index >= 0 ? $"{index + 1} / {total}" : "";
-
     /// <summary>The overlay headline: the title, or the file name for an imported picture.</summary>
     public static string OverlayTitle(string? title, string imagePath) =>
         string.IsNullOrWhiteSpace(title)
@@ -78,5 +65,5 @@ public static class SnapshotLightboxLogic
             ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
             : canReturn
                 ? null
-                : "This picture was already in the snapshot folder, so its scene is unknown and there is nowhere to go back to.";
+                : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
 }

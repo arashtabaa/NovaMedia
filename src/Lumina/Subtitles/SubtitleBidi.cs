@@ -194,17 +194,28 @@ public static partial class SubtitleBidi
         isEmbeddedText = false;
         sid = null;
         string? extFile = null, codec = null, lang = null;
+        string? secFile = null, secCodec = null, secLang = null;
+        var secondarySid = m.Get("secondary-sid");
         if (int.TryParse(m.Get("track-list/count"), out var n))
         {
             for (int i = 0; i < n; i++)
             {
                 if (m.Get($"track-list/{i}/type") != "sub") continue;
-                if (m.Get($"track-list/{i}/selected") != "yes") continue;
-                sid = m.Get($"track-list/{i}/id");
-                extFile = m.Get($"track-list/{i}/external-filename");
-                codec = m.Get($"track-list/{i}/codec");
-                lang = m.Get($"track-list/{i}/lang");
-                break;
+                if (m.Get($"track-list/{i}/selected") == "yes" && sid == null)
+                {
+                    sid = m.Get($"track-list/{i}/id");
+                    extFile = m.Get($"track-list/{i}/external-filename");
+                    codec = m.Get($"track-list/{i}/codec");
+                    lang = m.Get($"track-list/{i}/lang");
+                }
+                // Dual subtitles: the Persian track may sit in the secondary slot. The bidi
+                // properties are global, so an RTL secondary must set the mode too.
+                if (secondarySid != null && m.Get($"track-list/{i}/id") == secondarySid)
+                {
+                    secFile = m.Get($"track-list/{i}/external-filename");
+                    secCodec = m.Get($"track-list/{i}/codec");
+                    secLang = m.Get($"track-list/{i}/lang");
+                }
             }
         }
 
@@ -217,6 +228,7 @@ public static partial class SubtitleBidi
         }
 
         var mode = DetectTrack(extFile, codec, lang);
+        if (mode == Mode.Default) mode = DetectTrack(secFile, secCodec, secLang);
         if (previous == mode) return mode;
         SetMode(m, mode);
         return mode;
