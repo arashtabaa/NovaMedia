@@ -245,9 +245,9 @@
         <!-- The window has no caption buttons of its own: moving, resizing, minimising and closing live in the top bar's menu, so the
              bar can use the whole width. The strip below the top edge still drags the window (and a double-click maximises it). -->
         <!-- The file name during playback, on its own strip above the picture. Not the TitleBar's own Title: that one never shortens. -->
-        <TextBlock x:Name="BarTitle" Grid.Row="0" Grid.RowSpan="2" VerticalAlignment="Top" Height="32" Padding="16,8,16,0" Panel.ZIndex="6"
+        <TextBlock x:Name="BarTitle" Grid.Row="0" Grid.RowSpan="2" VerticalAlignment="Top" Height="32" Padding="16,8,16,0" Panel.ZIndex="8"
                    IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Style="{StaticResource Lumina.Text.Caption}" Visibility="Collapsed" />
-        <Border x:Name="DragStrip" Grid.Row="0" Height="12" VerticalAlignment="Top" Background="Transparent" Panel.ZIndex="5" MouseLeftButtonDown="OnDragStrip" />
+        <Border x:Name="DragStrip" Grid.Row="0" Height="12" VerticalAlignment="Top" Background="Transparent" Panel.ZIndex="9" MouseLeftButtonDown="OnDragStrip" />
 
         <!-- ================= Top bar ================= -->
         <!-- Theme-aware tinted backdrop fades in smoothly only when the page scrolls down -->
@@ -1002,8 +1002,8 @@
 
         <!-- mpv child HWND lives here while playing. It covers the top bar and the pages, and sits below the title bar so the caption buttons stay clickable. -->
         <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="Black" Visibility="Collapsed" Panel.ZIndex="2" />
-        <!-- Dark cover for the player-to-page transition: destroying the mpv hwnd before the page
-             paints otherwise flashes white for a frame. Shown in Stop, hidden after the next render. -->
+        <!-- Dark themed cover for player transitions: shown before the stage changes and faded
+             only after the destination has rendered, so no raw white or black layer shows. -->
         <Border x:Name="TransitionCover" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}"
                 Visibility="Collapsed" Panel.ZIndex="7" IsHitTestVisible="False" />
         <!-- For screen readers: the controller's twin (see PlayerMirror). Invisible, never hit by the mouse, only present while a video plays. -->

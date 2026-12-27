@@ -914,7 +914,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Topmost = AppSettings.Bool("interface.keepOnTop");
         RestoreWindow();
         SourceInitialized += (_, _) => FitToScreen();
-        _fs = new Fullscreen(this, centerOnExit: true);
+        _fs = new Fullscreen(this);   // exit restores the exact previous bounds, never recentres
         _fs.Changed += UpdateTitleRow;   // every enter/exit, from menu, player button, Esc, miniplayer or trailer
         _taskbarReveal = new Lumina.Windows.TaskbarReveal(this);
         SmoothScroll.Attach(this);
@@ -3060,11 +3060,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var current = moment;
             Border? tile = null;
-            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+            tile = SnapshotsPage.CreateTile(current,
                 onOpen: () => { SnapshotsPage.ResetHover(tile); SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(current.Id); },
                 onPlay: () => PlayFromSnapshot(current),
                 onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); });
-            tile.Margin = new Thickness(0, 0, 10, 0);
+            tile.Margin = new Thickness(4, 20, 10, 20);
             HomeSnapshotTiles.Children.Add(tile);
         }
     }
@@ -4312,7 +4312,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var opts = _launch; _launch = null;
         var streamAuth = _streamAuth; _streamAuth = null;
         var loadUrl = _streamLoadUrl; _streamLoadUrl = null;
-        if (Stage.Visibility != Visibility.Visible) _pageBeforePlay = _page;
+        bool wasPlaying = Stage.Visibility == Visibility.Visible;
+        if (!wasPlaying) _pageBeforePlay = _page;
+        int transition = ShowTransitionCover();
         StopPlayback();
         var host = new MpvHost();
         Stage.Child = host;
@@ -4388,7 +4390,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-exit-fullscreen": Stop(); break;   // Esc: return directly to the previous page without leaving fullscreen
                     }
                 });
-                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); } });
+                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); HideTransitionCoverAfterRender(transition); } });
                 m.EndFile += (reason, error) => { if (reason == 4) Dispatcher.BeginInvoke(() => PlaybackFailed(m, path, error)); };
                 // Resume unless it was watched through or barely started.
                 var start = opts?.StartSeconds ?? (item is { Watched: false, Position: > 5 } && AppSettings.Get("playback.resume") == "always" ? item.Position : 0);
@@ -4405,13 +4407,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 });
                 if (streamAuth != null) m.Set("http-header-fields", "Authorization: " + streamAuth);
                 SendTitle(m, path, item);   // clean title first, so the controller never has to guess from the file name
+                // Size the window before the first frame loads, so mpv never paints windowed
+                // and then jumps fullscreen. With the setting off, nothing resizes at all.
+                if (Fullscreen.ShouldEnterForPlayback(opts?.Fullscreen == true,
+                        AppSettings.Bool("video.fullscreenStart"), _fs.On, wasPlaying)) _fs.Enter();
                 _mpv.Load(loadUrl ?? path, start);
                 if (m.BadOptions.Count > 0) m.ShowText("Ignored bad mpv option: " + string.Join(", ", m.BadOptions), 5000);
                 if (item != null)
                 {
                     _session = new PlaybackSession(_mpv, item);
                 }
-                if ((opts?.Fullscreen == true || AppSettings.Bool("video.fullscreenStart")) && !_fs.On) _fs.Toggle();
                 SendFullscreenState();
                 SendNeighbors(m, item);
                 PushQueue(m);
@@ -5377,11 +5382,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var current = moment;
             Border? tile = null;
-            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+            tile = SnapshotsPage.CreateTile(current,
                 onOpen: () => { SnapshotsPage.ResetHover(tile); _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
                 onPlay: () => PlayFromSnapshot(current),
                 onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); FillHomeSnapshots(); });
-            tile.Margin = new Thickness(0, 0, 10, 0);
+            tile.Margin = new Thickness(4, 20, 10, 20);
             DSnapshots.Children.Add(tile);
         }
     }
@@ -6579,15 +6584,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>
-    /// Every screenshot key routes to the host capture, bound directly on the running player so it
-    /// holds even if input.conf loading ever fails: Ctrl+S used to fall through to mpv's own
-    /// screenshot and leave an anonymous, unrecorded mpv-shot file.
+    /// Exactly one snapshot shortcut, bound directly on the running player so it holds even if
+    /// input.conf loading ever fails. mpv's other screenshot keys are ignored, so plain s,
+    /// Shift+S and Alt+s neither take a snapshot nor fall through to a raw mpv-shot, unless the
+    /// user explicitly assigned that key in Settings.
     /// </summary>
     void BindSnapshotKeys(Mpv m)
     {
         try
         {
-            foreach (var k in Shortcuts.SnapshotHostKeys(KeyOverrides()))
+            var overrides = KeyOverrides();
+            foreach (var k in Shortcuts.SnapshotIgnoredKeys(overrides))
+                m.Command("keybind", k, "ignore");
+            foreach (var k in Shortcuts.SnapshotHostKeys(overrides))
                 m.Command("keybind", k, "script-message lumina-snapshot");
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
@@ -6604,7 +6613,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             foreach (var a in Shortcuts.Actions) foreach (var k in Shortcuts.KeysFor(a, now)) m.Command("keybind", k, a.Command.Contains("lumina-skip") ? "repeatable " + a.Command : a.Command);
             foreach (var a in Shortcuts.Actions.Where(a => now.ContainsKey(a.Id)))                                         // defaults a custom key left behind
                 foreach (var d in a.DefaultKeys) if (!live.Contains(d)) m.Command("keybind", d, "ignore");
-            BindSnapshotKeys(m);   // Ctrl+s and Alt+s stay host snapshots unless another action took them
+            BindSnapshotKeys(m);   // one visible snapshot key; mpv screenshot keys stay ignored
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
@@ -7819,7 +7828,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void UpdateTitleRow()
     {
         bool strip = Fullscreen.TitleStripVisible(Stage.IsVisible, _fs.On, AppSettings.Bool("interface.showFileName"));
-        DragStrip.Visibility = Stage.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+        // The filename strip is the window's top bar during windowed playback, so it drags like
+        // one. It used to be hidden exactly then, leaving no drag area at all over the player.
+        DragStrip.Visibility = Visibility.Visible;
+        DragStrip.Height = strip ? 32 : 12;
+        DragStrip.IsHitTestVisible = !_fs.On;
         TitleRow.Height = new GridLength(strip ? 32 : 0);
         BarTitle.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -7940,9 +7953,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// hidden, and the fields are detached first. The slow part, joining mpv's event pump and destroying its
     /// handle (and finishing a recording on it), runs in the background on the captured instance, so an
     /// immediate Resume builds a fresh player that the old teardown can never null out or dispose.</summary>
-    void StopPlayback()
+    void StopPlayback(bool exitFullscreen = true, Mpv? expectedMpv = null, object? expectedChild = null)
     {
-        if (_fs.On && !AppSettings.Bool("interface.startFullscreen")) _fs.Exit(); // the library UI has to be reachable again
+        // A deferred Back teardown must never kill a player started after it was queued.
+        if (expectedChild != null && !ReferenceEquals(Stage.Child, expectedChild)) return;
+        if (expectedMpv != null && !ReferenceEquals(_mpv, expectedMpv)) return;
+        if (exitFullscreen && _fs.On && !AppSettings.Bool("interface.startFullscreen")) _fs.Exit(); // the library UI has to be reachable again
         Stage.Cursor = null;
         var mpv = _mpv;
         var session = _session;
@@ -7968,27 +7984,79 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             });
     }
 
+    int _transitionSeq;
+
+    int ShowTransitionCover()
+    {
+        int seq = ++_transitionSeq;
+        TransitionCover.BeginAnimation(OpacityProperty, null);
+        TransitionCover.Opacity = 1;
+        TransitionCover.Visibility = Visibility.Visible;
+        return seq;
+    }
+
+    /// <summary>Hide the cover only after WPF has actually rendered what is under it, with a
+    /// short fade, so neither loading nor Back shows a raw layer for a frame.</summary>
+    void HideTransitionCoverAfterRender(int? seq = null)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (seq is { } expected && expected != _transitionSeq) return;
+            if (!SystemParameters.ClientAreaAnimation)
+            {
+                TransitionCover.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(1, 0,
+                new Duration(TimeSpan.FromMilliseconds(140)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.QuadraticEase
+                    { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+            };
+            fade.Completed += (_, _) =>
+            {
+                if (seq is { } expected && expected != _transitionSeq) return;
+                TransitionCover.Visibility = Visibility.Collapsed;
+                TransitionCover.Opacity = 1;
+            };
+            TransitionCover.BeginAnimation(OpacityProperty, fade);
+        }, System.Windows.Threading.DispatcherPriority.Render);
+    }
+
     void Stop()
     {
         _queue.Clear(); // the user left the player: the queue was for this viewing
-        // Cover the airspace gap: the mpv hwnd dies in StopPlayback and the page paints after,
-        // which used to flash white for a frame. The cover is the app background, so Back stays
-        // dark. It hides in finally, so a failure mid-teardown cannot leave it up forever.
-        TransitionCover.Visibility = Visibility.Visible;
+        int transition = ShowTransitionCover();
+        var stoppingMpv = _mpv;
+        var stoppingChild = Stage.Child;
         try
         {
-            StopPlayback();
+            // Save progress before the page refreshes, while mpv still knows the position.
+            _session?.Stop();
+            // Resize first, while the video still covers the window: the page then lays out
+            // once, at its final size, instead of jumping after it appears.
+            bool exitFullscreen = _fs.On && !AppSettings.Bool("interface.startFullscreen");
+            if (exitFullscreen) _fs.Exit();
+            // Prepare and lay out the destination page under the still-visible stage (the mpv
+            // hwnd is airspace and stays on top), so destroying it reveals a finished page,
+            // not a raw layer that paints a frame later.
             Refresh();
-            // Back to the page playback started from, with fresh progress and watched marks.
             if (_detailsKey != null) ShowDetails(_detailsKey);
             else ShowPage(_pageBeforePlay, animate: false);
             if (_pageBeforePlay == Page.Snapshots && _detailsKey == null) SnapshotsPage.Refresh();
             FillHomeSnapshots();
+            UpdateLayout();
         }
-        finally
+        catch
         {
-            Dispatcher.BeginInvoke(() => TransitionCover.Visibility = Visibility.Collapsed,
-                System.Windows.Threading.DispatcherPriority.Render);
+            TransitionCover.Visibility = Visibility.Collapsed;
+            throw;
         }
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (transition != _transitionSeq) return;   // a new playback already took over
+            try { StopPlayback(exitFullscreen: false, expectedMpv: stoppingMpv, expectedChild: stoppingChild); }
+            finally { HideTransitionCoverAfterRender(transition); }
+        }, System.Windows.Threading.DispatcherPriority.Render);
     }
 }

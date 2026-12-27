@@ -24,39 +24,52 @@ public class ShortcutTests
         foreach (var line in conf.Where(l => !l.StartsWith("NEXT") && !l.StartsWith("PREV")))
         {
             var key = line.Split(' ')[0];
+            if (line.EndsWith(" ignore")) continue;   // deliberately dead keys, checked below
             var action = Shortcuts.Actions.FirstOrDefault(a => a.DefaultKeys.Contains(key) && line.Contains(a.Command));
             Assert.NotNull(action);
         }
     }
 
     [Fact]
-    public void EveryMpvScreenshotKeyRoutesToTheHostSnapshot()
+    public void ExactlyOneVisibleSnapshotShortcutAndNoHiddenDuplicates()
     {
-        // Ctrl+S used to fall through to mpv's own screenshot: an anonymous mpv-shot file with no
-        // recorded scene. s, S, Ctrl+s and Alt+s are all mpv screenshot keys; all belong to the host.
+        // Ctrl+S is the one default, named as Settings shows it. Plain s, Shift+S and Alt+s
+        // neither take a snapshot nor fall through to mpv's raw screenshot: they are ignored.
         var snapshot = Shortcuts.Find("snapshot")!;
-        Assert.Equal(new[] { "s", "S", "Ctrl+s", "Alt+s" }, snapshot.DefaultKeys);
+        Assert.Equal("Take snapshot", snapshot.Label);
+        Assert.Equal(new[] { "Ctrl+s" }, snapshot.DefaultKeys);
         Assert.Equal("script-message lumina-snapshot", snapshot.Command);
         var conf = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "input.conf"));
-        foreach (var key in snapshot.DefaultKeys)
-            Assert.Contains(conf, l => l == key + " script-message lumina-snapshot");
+        Assert.Contains(conf, l => l == "Ctrl+s script-message lumina-snapshot");
+        foreach (var key in new[] { "s", "S", "Alt+s" })
+        {
+            Assert.Contains(conf, l => l == key + " ignore");
+            Assert.DoesNotContain(conf, l => l.StartsWith(key + " ") && l.Contains("lumina-snapshot"));
+        }
         Assert.DoesNotContain(conf, l => !l.TrimStart().StartsWith("#") && l.Contains(" screenshot") && !l.Contains("lumina-snapshot"));
-        Assert.Equal(snapshot.DefaultKeys, Shortcuts.SnapshotHostKeys(None));
+        Assert.Equal(new[] { "Ctrl+s" }, Shortcuts.SnapshotHostKeys(None));
+        Assert.Equal(new[] { "s", "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(None));
     }
 
     [Fact]
-    public void SnapshotHostKeysFollowRebindingButKeepCtrlAndAltS()
+    public void SnapshotRebindingMovesTheOneKeyAndFreesNothingHidden()
     {
         var rebound = new Dictionary<string, string> { ["snapshot"] = "x" };
-        Assert.Equal(new[] { "x", "Ctrl+s", "Alt+s" }, Shortcuts.SnapshotHostKeys(rebound));
-        // A Ctrl+s the user gave to another action is theirs; it is not stolen back.
-        var taken = new Dictionary<string, string> { ["snapshot"] = "x", ["mute"] = "Ctrl+s" };
-        Assert.Equal(new[] { "x", "Alt+s" }, Shortcuts.SnapshotHostKeys(taken));
-        // Rebinding away frees the plain keys in the generated file, so mpv's screenshot stays unreachable.
+        Assert.Equal(new[] { "x" }, Shortcuts.SnapshotHostKeys(rebound));
+        Assert.Equal(new[] { "s", "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(rebound));
         var generated = Shortcuts.Generate(rebound);
-        Assert.Contains("s ignore", generated);
-        Assert.Contains("S ignore", generated);
+        Assert.Contains("Ctrl+s ignore", generated);
         Assert.Contains("x script-message lumina-snapshot", generated);
+
+        // Explicitly choosing plain s in Settings makes it the one key; the others stay dead.
+        var plain = new Dictionary<string, string> { ["snapshot"] = "s" };
+        Assert.Equal(new[] { "s" }, Shortcuts.SnapshotHostKeys(plain));
+        Assert.Equal(new[] { "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(plain));
+
+        // A screenshot key given to another action is that action's, never stolen or ignored.
+        var taken = new Dictionary<string, string> { ["mute"] = "Alt+s" };
+        Assert.Equal(new[] { "s", "S" }, Shortcuts.SnapshotIgnoredKeys(taken));
+        Assert.Equal(new[] { "Ctrl+s" }, Shortcuts.SnapshotHostKeys(taken));
     }
 
     [Theory]

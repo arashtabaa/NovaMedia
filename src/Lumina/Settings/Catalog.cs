@@ -210,7 +210,8 @@ public static class Catalog
             "Codes in order, such as en,ja. Empty means the file's default.", "en,ja", Opt("alang")),
 
         // ---------------- Video ----------------
-        Toggle("video.fullscreenStart", "video", "Output", "Start videos in fullscreen", true),
+        Toggle("video.fullscreenStart", "video", "Output", "Start videos in fullscreen", true,
+            "When on, playing a video from the library switches the window to fullscreen. Turn it off to keep playing at the current window size. The fullscreen button and F key still work either way."),
         Toggle("video.stopScreensaver", "video", "Output", "Keep the screen awake during playback", true, mpv: YesNo("stop-screensaver")),
         Slider("video.brightness", "video", "Picture", "Brightness", 0, -100, 100, 1, mpv: Opt("brightness")),
         Slider("video.contrast", "video", "Picture", "Contrast", 0, -100, 100, 1, mpv: Opt("contrast")),

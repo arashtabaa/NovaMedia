@@ -11,8 +11,51 @@ public sealed class MpvHost : HwndHost
     static extern IntPtr CreateWindowEx(int exStyle, string cls, string name, int style,
         int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassEx(ref WndClassEx wc);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateSolidBrush(int color);
 
     const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPCHILDREN = 0x02000000;
+
+    delegate IntPtr HostWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    static readonly HostWndProc BlackProc = (h, m, w, l) => DefWindowProc(h, m, w, l);
+    static bool _classTried;
+    static bool _classReady;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WndClassEx
+    {
+        public uint Size, Style;
+        public IntPtr WndProc;
+        public int ClsExtra, WndExtra;
+        public IntPtr Instance, Icon, Cursor, Background;
+        public string? MenuName, ClassName;
+        public IntPtr IconSm;
+    }
+
+    /// <summary>
+    /// The stock "static" class erases white, which flashed for a frame before mpv painted its
+    /// first picture. Our own class erases black, the player's own colour, so the gap between
+    /// creating the hwnd and the first frame is invisible.
+    /// </summary>
+    static string HostClass()
+    {
+        if (!_classTried)
+        {
+            _classTried = true;
+            var wc = new WndClassEx
+            {
+                Size = (uint)Marshal.SizeOf<WndClassEx>(),
+                WndProc = Marshal.GetFunctionPointerForDelegate(BlackProc),
+                Instance = GetModuleHandle(null),
+                Background = CreateSolidBrush(0),   // COLORREF black
+                ClassName = "NovaMediaMpvHost",
+            };
+            _classReady = RegisterClassEx(ref wc) != 0;
+        }
+        return _classReady ? "NovaMediaMpvHost" : "static";
+    }
 
     public IntPtr Hwnd { get; private set; }
 
@@ -56,8 +99,7 @@ public sealed class MpvHost : HwndHost
 
     protected override HandleRef BuildWindowCore(HandleRef parent)
     {
-        // "static" is a stock window class, so no RegisterClass boilerplate.
-        Hwnd = CreateWindowEx(0, "static", "", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+        Hwnd = CreateWindowEx(0, HostClass(), "", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
             0, 0, 16, 16, parent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         return new HandleRef(this, Hwnd);
     }
