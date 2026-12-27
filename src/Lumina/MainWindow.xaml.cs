@@ -4242,6 +4242,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-subs-pick": _ = PickSubs(m, path, item); break;
                         case "lumina-substyle": if (a.Length > 3) SaveSubStyle(path, a[1], a[2], a[3]); break;
                         case "lumina-sub-track": ApplySubBidiAsync(m); break;
+                        case "lumina-dual": SaveDualChoice(m, path, a); break;
+                        case "lumina-dual-swap": ApplySubBidiAsync(m); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
                         case "lumina-record": ToggleRecording(m, path, item); break;
@@ -4284,7 +4286,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-exit-fullscreen": Stop(); break;   // Esc: return directly to the previous page without leaving fullscreen
                     }
                 });
-                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); } });
+                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); } });
                 m.EndFile += (reason, error) => { if (reason == 4) Dispatcher.BeginInvoke(() => PlaybackFailed(m, path, error)); };
                 // Resume unless it was watched through or barely started.
                 var start = opts?.StartSeconds ?? (item is { Watched: false, Position: > 5 } && AppSettings.Get("playback.resume") == "always" ? item.Position : 0);
@@ -4483,6 +4485,56 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
             }
         });
+    }
+
+    /// <summary>The player menu picked (or cleared) the second subtitle track: remember it for this video.</summary>
+    void SaveDualChoice(Mpv m, string path, string[] a)
+    {
+        try
+        {
+            if (a.Length > 1 && int.TryParse(a[1], out var id))
+            {
+                AppSettings.Set("subtitles.dual", "true");
+                DualSubtitleStore.Save(path, new SubTrackChoice(id,
+                    a.Length > 2 && a[2].Length > 0 ? a[2] : null,
+                    a.Length > 3 && a[3].Length > 0 ? a[3] : null,
+                    a.Length > 4 && a[4].Length > 0 ? a[4] : null));
+            }
+            else DualSubtitleStore.Save(path, null);
+            ApplySubBidiAsync(m);
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the second subtitle", e); }
+    }
+
+    /// <summary>
+    /// Dual subtitles on file load: off means no secondary track at all (existing users see no change);
+    /// on restores this video's remembered second track above the main one.
+    /// </summary>
+    void ApplyDualSubtitles(Mpv m, string path)
+    {
+        try
+        {
+            if (!AppSettings.Bool("subtitles.dual")) { m.Set("secondary-sid", "no"); return; }
+            var remembered = DualSubtitleStore.Load(path);
+            if (remembered == null) return;
+            var tracks = new List<SubTrackChoice>();
+            if (int.TryParse(m.Get("track-list/count"), out var n))
+                for (int i = 0; i < n; i++)
+                {
+                    if (m.Get($"track-list/{i}/type") != "sub") continue;
+                    if (!int.TryParse(m.Get($"track-list/{i}/id"), out var id)) continue;
+                    tracks.Add(new SubTrackChoice(id, m.Get($"track-list/{i}/lang"),
+                        m.Get($"track-list/{i}/title"), m.Get($"track-list/{i}/external-filename")));
+                }
+            int? primary = int.TryParse(m.Get("sid"), out var sid) ? sid : null;
+            if (DualSubtitles.ChooseSecondary(tracks, primary, remembered) is { } secondary)
+            {
+                m.Set("secondary-sid", secondary.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                m.Set("secondary-sub-visibility", "yes");
+                ApplySubBidiAsync(m);
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { }
     }
 
     void ApplySubStyle(Mpv m, string path)

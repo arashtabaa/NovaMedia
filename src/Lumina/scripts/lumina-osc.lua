@@ -325,6 +325,29 @@ local function menu_items(name)
                 items[#items + 1] = { label = track_name(t), detail = track_detail(t), on = (sid == t.id), run = function() mp.set_property_number("sid", t.id) end }
             end
         end
+        -- Dual subtitles: a second track above the main one (mpv secondary-sid). The host remembers
+        -- the choice per video and turns the setting on; swapping exchanges the two slots.
+        local sec = mp.get_property_native("secondary-sid")
+        items[#items + 1] = { label = "Second subtitle: Off", dim = true, on = not sec, reopen = "cc", run = function()
+            mp.set_property("secondary-sid", "no")
+            mp.commandv("script-message", "lumina-dual", "no", "", "", "")
+        end }
+        for _, t in ipairs(tl) do
+            if t.type == "sub" and t.id ~= sid then
+                items[#items + 1] = { label = "Second: " .. track_name(t), detail = track_detail(t), dim = true, on = (sec == t.id), reopen = "cc", run = function()
+                    mp.set_property_number("secondary-sid", t.id)
+                    mp.set_property("secondary-sub-visibility", "yes")
+                    mp.commandv("script-message", "lumina-dual", tostring(t.id), t.lang or "", t.title or "", t["external-filename"] or "")
+                end }
+            end
+        end
+        if sid and sec then
+            items[#items + 1] = { label = "Swap main and second", dim = true, reopen = "cc", run = function()
+                mp.set_property_number("sid", sec)
+                mp.set_property_number("secondary-sid", sid)
+                mp.commandv("script-message", "lumina-dual-swap")
+            end }
+        end
         items[#items + 1] = { label = "Search OpenSubtitles", dim = true, run = function() mp.commandv("script-message", "lumina-subs") end }
         items[#items + 1] = { label = "Choose from all matches...", dim = true, run = function() mp.commandv("script-message", "lumina-subs-pick") end }
         -- the look of the subtitles for this video: the app remembers it for next time
@@ -1215,6 +1238,28 @@ local function panel_rows(tab)
         head("External Tracks", "add")
         for _, t in ipairs(tl) do
             if t.type == "sub" and t.external then item(track_name(t), track_detail(t), sid == t.id, function() mp.set_property_number("sid", t.id) end) end
+        end
+        head("Second Track")
+        local sec = mp.get_property_native("secondary-sid")
+        item("Off", "", not sec, function()
+            mp.set_property("secondary-sid", "no")
+            mp.commandv("script-message", "lumina-dual", "no", "", "", "")
+        end)
+        for _, t in ipairs(tl) do
+            if t.type == "sub" and t.id ~= sid then
+                item(track_name(t), track_detail(t), sec == t.id, function()
+                    mp.set_property_number("secondary-sid", t.id)
+                    mp.set_property("secondary-sub-visibility", "yes")
+                    mp.commandv("script-message", "lumina-dual", tostring(t.id), t.lang or "", t.title or "", t["external-filename"] or "")
+                end)
+            end
+        end
+        if sid and sec then
+            btn("Swap main and second", function()
+                mp.set_property_number("sid", sec)
+                mp.set_property_number("secondary-sid", sid)
+                mp.commandv("script-message", "lumina-dual-swap")
+            end)
         end
         head("Appearance")
         val("Delay", function() return signed(num("sub-delay"), "s") end, "sub-delay", 0.1)

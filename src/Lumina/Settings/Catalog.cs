@@ -305,6 +305,12 @@ public static class Catalog
             "How solid the background box is. Around 60 percent reads well without hiding the picture."),
         Color("subtitles.backgroundColor", "subtitles", "Appearance", "Background color", "000000"),
         Slider("subtitles.position", "subtitles", "Appearance", "Position", 100, 0, 100, 1, "%", "0 is the top of the picture, 100 the bottom.", Opt("sub-pos")),
+        Toggle("subtitles.dual", "subtitles", "Dual subtitles", "Second subtitle track", false,
+            "Show two subtitle tracks at once, for example Persian at the bottom and English above it. Pick the second track in the player's subtitle menu; the choice is remembered per video, and the menu can swap the order. Dialogue search and snapshots keep using the main track. A styled ASS second track may keep some of its own styling."),
+        Slider("subtitles.dualPosition", "subtitles", "Dual subtitles", "Second track position", 88, 0, 100, 1, "%",
+            "Where the second track sits. 88 puts it just above the main subtitle at the bottom; lower moves it toward the top.", Opt("secondary-sub-pos")),
+        Slider("subtitles.dualSize", "subtitles", "Dual subtitles", "Second track size", 80, 40, 120, 5, "%",
+            "Size of the second track relative to the main subtitle.", v => new[] { "secondary-sub-scale=" + (double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) / 100).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) }),
 
         // ---------------- Library ----------------
         Toggle("library.showMovies", "library", "Show in library", "Show movies", true, "Off hides movies from Home, the top bar and the lists. Your files stay and are still scanned."),
