@@ -96,33 +96,175 @@ public static partial class DialogueSearch
         return cues;
     }
 
-    /// <summary>Cues whose text contains the phrase, ignoring case and Persian/Arabic letter variants. Empty query, no results.</summary>
-    public static List<Cue> Search(IReadOnlyList<Cue> cues, string? query, int limit = 200)
+    /// <summary>Cues whose text contains the phrase, ignoring case, accents and letter variants. Empty query, no results.</summary>
+    public static List<Cue> Search(IReadOnlyList<Cue> cues, string? query, int limit = 200) =>
+        Search(cues, query, limit, out _);
+
+    /// <summary>
+    /// Like <see cref="Search(IReadOnlyList{Cue}, string, int)"/>, also reporting whether more
+    /// matches exist beyond <paramref name="limit"/>. A phrase split across two or three
+    /// consecutive cues (the usual way a sentence is subtitled) matches as one result showing the
+    /// combined text and jumping to the first cue; a phrase already inside a single cue is not
+    /// reported again as a cross-cue match.
+    /// </summary>
+    public static List<Cue> Search(IReadOnlyList<Cue> cues, string? query, int limit, out bool truncated)
     {
+        truncated = false;
         var needle = Normalize(query);
-        if (needle.Length == 0) return new List<Cue>();
+        if (needle.Length == 0 || limit <= 0) return new List<Cue>();
         var needleTight = needle.Replace(" ", "");   // ZWNJ vs space vs nothing: "می‌خوام" must match however it was typed
+        var texts = new string[cues.Count];
+        for (int i = 0; i < cues.Count; i++) texts[i] = Normalize(cues[i].Text);
+        bool Matches(string text) =>
+            text.Contains(needle, StringComparison.Ordinal) ||
+            text.Replace(" ", "").Contains(needleTight, StringComparison.Ordinal);
         var hits = new List<Cue>();
-        foreach (var cue in cues)
+        for (int i = 0; i < cues.Count; i++)
         {
-            var text = Normalize(cue.Text);
-            if (!text.Contains(needle, StringComparison.Ordinal) && !text.Replace(" ", "").Contains(needleTight, StringComparison.Ordinal)) continue;
-            hits.Add(cue);
-            if (hits.Count >= limit) break;
+            Cue? hit = null;
+            int hitSpan = 1;
+            if (Matches(texts[i])) hit = cues[i];
+            else
+            {
+                // Only bridge cues that follow each other closely; a phrase does not span a long silence.
+                for (int span = 2; span <= 3 && i + span - 1 < cues.Count; span++)
+                {
+                    if (cues[i + span - 1].Start - cues[i + span - 2].End > 10) break;
+                    if (!Matches(string.Join(" ", texts.Skip(i).Take(span)))) continue;
+                    hit = new Cue(cues[i].Start, cues[i + span - 1].End,
+                        string.Join(" ", cues.Skip(i).Take(span).Select(c => c.Text)));
+                    hitSpan = span;
+                    break;
+                }
+            }
+            if (hit == null) continue;
+            if (hits.Count >= limit) { truncated = true; break; }
+            hits.Add(hit);
+            i += hitSpan - 1;   // the cues this match consumed do not match again on their own
         }
         return hits;
     }
 
     /// <summary>
-    /// Folds text for matching: lower case, Arabic ي/ك/ى/ة to their Persian forms, and drops the
-    /// zero-width non-joiner, tatweel and vowel marks, so "مي‌خوام" typed either way still matches.
+    /// Folds text for matching, so a line is found however it was typed: lower case; Latin accents
+    /// dropped (café = cafe, ß = ss, æ = ae, Turkish İ/ı = i); Arabic ي/ك/ى/ة to their Persian
+    /// forms and آ/أ/إ to ا, ؤ to و, ئ to ی; Arabic presentation forms unfolded; Persian and
+    /// Arabic-Indic digits to ASCII; Hebrew niqqud, Arabic vowel marks and tatweel dropped;
+    /// curly quotes, «», dashes, ellipsis and Arabic ،؛؟ to their plain forms; the zero-width
+    /// non-joiner reads as a space, so "مي‌خوام" typed either way still matches.
     /// </summary>
-    public static string Normalize(string? text)
+    public static string Normalize(string? text) => NormalizeWithMap(text).Text;
+
+    /// <summary>
+    /// <see cref="Normalize"/> plus, for every normalized character, the index in the original
+    /// string it came from. Lets the dialog highlight the matched span in the original line even
+    /// though folding changes lengths (ß to ss, dropped accents, collapsed spaces).
+    /// </summary>
+    internal static (string Text, int[] Map) NormalizeWithMap(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return "";
+        if (string.IsNullOrWhiteSpace(text)) return ("", Array.Empty<int>());
         var sb = new StringBuilder(text.Length);
-        foreach (var raw in text)
+        var map = new List<int>(text.Length);
+        void Append(string folded, int origin)
         {
+            foreach (var c in folded)
+            {
+                if (c == ' ' && (sb.Length == 0 || sb[^1] == ' ')) continue;   // collapse and trim spaces
+                sb.Append(c);
+                map.Add(origin);
+            }
+        }
+        for (int i = 0; i < text.Length; i++)
+        {
+            int len = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            Append(Fold(text.Substring(i, len)), i);
+            i += len - 1;
+        }
+        if (sb.Length > 0 && sb[^1] == ' ') { sb.Length--; map.RemoveAt(map.Count - 1); }
+        return (sb.ToString(), map.ToArray());
+    }
+
+    /// <summary>
+    /// The span of <paramref name="text"/> matching <paramref name="query"/> under the same folding
+    /// as search, for highlighting; null when there is no match to point at.
+    /// </summary>
+    public static (int Start, int Length)? FindMatchSpan(string text, string? query)
+    {
+        var needle = Normalize(query);
+        if (needle.Length == 0) return null;
+        var (folded, map) = NormalizeWithMap(text);
+        int at = folded.IndexOf(needle, StringComparison.Ordinal);
+        int span = needle.Length;
+        if (at < 0)
+        {
+            // The spaceless match search also accepts ("میخوام" for "می خوام"): find it in the
+            // space-free text and translate the position back through the map.
+            var tight = new StringBuilder(folded.Length);
+            var tightMap = new List<int>(folded.Length);
+            for (int i = 0; i < folded.Length; i++)
+                if (folded[i] != ' ') { tight.Append(folded[i]); tightMap.Add(map[i]); }
+            var needleTight = needle.Replace(" ", "");
+            int tightAt = tight.ToString().IndexOf(needleTight, StringComparison.Ordinal);
+            if (tightAt < 0) return null;
+            int start = tightMap[tightAt];
+            int end = tightMap[tightAt + needleTight.Length - 1] + 1;
+            return (start, ExtendOverMarks(text, end) - start);
+        }
+        int from = map[at];
+        int to = map[at + span - 1] + 1;
+        return (from, ExtendOverMarks(text, to) - from);
+    }
+
+    // A match ending on a letter should also cover its trailing combining marks (an accent or
+    // niqqud typed as a separate character), which folding dropped from the normalized text.
+    static int ExtendOverMarks(string text, int end)
+    {
+        while (end < text.Length && CharUnicodeInfo.GetUnicodeCategory(text[end]) == UnicodeCategory.NonSpacingMark) end++;
+        return end;
+    }
+
+    // One original character (or surrogate pair) folded for matching; may become "", " " or several characters.
+    static string Fold(string s)
+    {
+        if (s.Length == 1)
+        {
+            var c = s[0];
+            switch (c)
+            {
+                case '\u200C' or '\u200D': return " ";                    // ZWNJ/ZWJ read as a space
+                case '\u0640' or '\u00AD' or '\uFEFF': return "";        // tatweel, soft hyphen, BOM
+                case >= '\u06F0' and <= '\u06F9': return ((char)('0' + c - '\u06F0')).ToString();   // Persian digits
+                case >= '\u0660' and <= '\u0669': return ((char)('0' + c - '\u0660')).ToString();   // Arabic-Indic digits
+                case '\u2018' or '\u2019' or '\u201A' or '\u201B' or '\u02BC': return "'";
+                case '\u201C' or '\u201D' or '\u201E' or '\u00AB' or '\u00BB': return "\"";
+                case '\u2010' or '\u2011' or '\u2012' or '\u2013' or '\u2014' or '\u2015' or '\u2212': return "-";
+                case '\u060C': return ",";                               // ،
+                case '\u061B': return ";";                               // ؛
+                case '\u061F': return "?";                               // ؟
+                case '\u00DF' or '\u1E9E': return "ss";                  // ß ẞ
+                case '\u00E6' or '\u00C6': return "ae";                  // æ Æ
+                case '\u0153' or '\u0152': return "oe";                  // œ Œ
+                case '\u00F8' or '\u00D8': return "o";                   // ø Ø (no decomposition)
+                case '\u0111' or '\u0110' or '\u00F0' or '\u00D0': return "d";   // đ Đ ð Ð
+                case '\u0142' or '\u0141': return "l";                   // ł Ł
+                case '\u00FE' or '\u00DE': return "th";                  // þ Þ
+                case '\u0131': return "i";                               // Turkish dotless ı (İ decomposes to I + dot)
+                case '\u014B' or '\u014A': return "n";                   // ŋ Ŋ
+                case '\u0127' or '\u0126': return "h";                   // ħ Ħ
+                case '\u0167' or '\u0166': return "t";                   // ŧ Ŧ
+                case '\u06D5' or '\u06BE' or '\u06C1': return "\u0647";   // ە ھ ہ read as ه
+            }
+            if (char.IsWhiteSpace(c)) return " ";
+        }
+        // Compatibility unfolding (Arabic presentation forms, ligatures, fullwidth, … to ...),
+        // then canonical decomposition so accents become separate marks that can be dropped:
+        // café to cafe, آ to ا, ؤ to و, ئ to ي. Only marks from the Latin/Greek/Cyrillic combining
+        // block, Hebrew niqqud and Arabic vowel marks are dropped, so scripts whose vowel signs
+        // are marks (Devanagari and friends) keep theirs.
+        var sb = new StringBuilder(s.Length);
+        foreach (var raw in s.Normalize(NormalizationForm.FormKC).Normalize(NormalizationForm.FormD))
+        {
+            if (IsDroppedMark(raw)) continue;
             var c = raw switch
             {
                 '\u064A' or '\u0649' => '\u06CC',   // ي ى -> ی
@@ -130,12 +272,17 @@ public static partial class DialogueSearch
                 '\u0629' => '\u0647',               // ة -> ه
                 _ => char.ToLowerInvariant(raw),
             };
-            if (c is '\u200C' or '\u200D') { sb.Append(' '); continue; }
-            if (c is '\u0640' or '\u0670' || (c >= '\u064B' && c <= '\u0652')) continue;
             sb.Append(c);
         }
-        return WhitespaceRegex().Replace(sb.ToString(), " ").Trim();
+        return sb.ToString();
     }
+
+    static bool IsDroppedMark(char c) =>
+        CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark &&
+        ((c >= '\u0300' && c <= '\u036F') ||        // combining diacritics: accents, tonos, İ's dot
+         (c >= '\u05B0' && c <= '\u05C7') ||        // Hebrew niqqud
+         (c >= '\u064B' && c <= '\u065F') ||        // Arabic vowel marks, maddah, hamza carriers' marks
+         c == '\u0670' || (c >= '\u06D6' && c <= '\u06ED'));
 
     // SRT and WebVTT share the block shape: an optional index/identifier line, a timing line, then text lines.
     static List<Cue> ParseTimedBlocks(string text)

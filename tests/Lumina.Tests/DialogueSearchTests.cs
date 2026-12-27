@@ -125,4 +125,96 @@ public class DialogueSearchTests : IDisposable
         Assert.Empty(DialogueSearch.Parse(""));
         Assert.Empty(DialogueSearch.Parse("just some text\nwith no timings\n"));
     }
+
+    [Fact]
+    public void SearchFindsPhraseSplitAcrossCues()
+    {
+        var cues = DialogueSearch.Parse("""
+            1
+            00:00:01,000 --> 00:00:03,000
+            I have a bad
+
+            2
+            00:00:03,200 --> 00:00:05,000
+            feeling about this.
+
+            3
+            00:00:30,000 --> 00:00:32,000
+            feeling about this, again.
+            """);
+        var hit = Assert.Single(DialogueSearch.Search(cues, "bad feeling"));
+        Assert.Equal(1.0, hit.Start);
+        Assert.Equal("I have a bad feeling about this.", hit.Text);
+        // A phrase inside one cue is reported once, not again as a cross-cue match.
+        Assert.Equal(2, DialogueSearch.Search(cues, "feeling about this").Count);
+    }
+
+    [Fact]
+    public void SearchReportsTruncationAtTheLimit()
+    {
+        var cues = Enumerable.Range(0, 10)
+            .Select(i => new DialogueSearch.Cue(i * 2, i * 2 + 1, "same line"))
+            .ToList();
+        var hits = DialogueSearch.Search(cues, "same", limit: 3, out bool truncated);
+        Assert.Equal(3, hits.Count);
+        Assert.True(truncated);
+        DialogueSearch.Search(cues, "same", limit: 10, out bool exact);
+        Assert.False(exact);
+    }
+
+    [Fact]
+    public void SearchFoldsAccentsAndSpecialLetters()
+    {
+        var cues = DialogueSearch.Parse("""
+            1
+            00:00:01,000 --> 00:00:03,000
+            Un café naïve, über Straße, İstanbul ışık.
+
+            2
+            00:00:04,000 --> 00:00:06,000
+            Το καφενείο είναι ανοιχτό.
+            """);
+        Assert.Single(DialogueSearch.Search(cues, "cafe naive"));
+        Assert.Single(DialogueSearch.Search(cues, "uber strasse"));
+        Assert.Single(DialogueSearch.Search(cues, "istanbul isik"));
+        Assert.Single(DialogueSearch.Search(cues, "καφενειο"));
+    }
+
+    [Fact]
+    public void SearchFoldsDigitsAndArabicScriptVariants()
+    {
+        var cues = DialogueSearch.Parse("""
+            1
+            00:00:01,000 --> 00:00:03,000
+            ساعت ۲۳ و ٤٥ دقیقه، آروم باش
+
+            2
+            00:00:04,000 --> 00:00:06,000
+            שָׁלוֹם עוֹלָם
+            """);
+        Assert.Single(DialogueSearch.Search(cues, "23"));
+        Assert.Single(DialogueSearch.Search(cues, "45"));
+        Assert.Single(DialogueSearch.Search(cues, "اروم"));
+        Assert.Single(DialogueSearch.Search(cues, "שלום"));
+    }
+
+    [Fact]
+    public void SearchFoldsPunctuationVariants()
+    {
+        var cues = DialogueSearch.Parse("""
+            1
+            00:00:01,000 --> 00:00:03,000
+            “Don’t go…” — he said، really؟
+            """);
+        Assert.Single(DialogueSearch.Search(cues, "\"don't go...\" - he said, really?"));
+    }
+
+    [Fact]
+    public void FindMatchSpanPointsIntoTheOriginalText()
+    {
+        Assert.Equal((3, 4), DialogueSearch.FindMatchSpan("Un café noir", "cafe"));
+        Assert.Equal((0, 6), DialogueSearch.FindMatchSpan("Straße ist lang", "strasse"));
+        Assert.Equal((0, 7), DialogueSearch.FindMatchSpan("مي‌خوام برم", "می خوام"));
+        Assert.Null(DialogueSearch.FindMatchSpan("nothing here", "absent"));
+    }
 }

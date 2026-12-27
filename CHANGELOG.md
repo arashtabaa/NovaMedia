@@ -6,6 +6,7 @@ All notable changes to **Nova Media** (formerly Lumina) are listed here. The for
 
 ### Improved
 - **Search dialogue (Ctrl+F) now works with embedded subtitles**: Text subtitle tracks inside MKV/WebM and MP4/MOV files (SRT, ASS/SSA, WebVTT, mov_text, TTML) are read directly from the container, so dialogue search no longer needs an external subtitle file. Image-based subtitles (PGS, VobSub) still have no text to search.
+- **Search dialogue polish**: Phrases split across consecutive subtitle lines are found, matches are highlighted, arrow keys move through results while typing, playback pauses while searching and resumes afterwards, and jumps land a second early honouring subtitle delay. Matching now also folds Latin accents (café = cafe), Persian/Arabic digits, Hebrew niqqud and punctuation variants.
 
 ## [2.1.0] - 2026-12-27
 

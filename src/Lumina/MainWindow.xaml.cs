@@ -5155,8 +5155,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
 
-    /// <summary>Ctrl+F for dialogue: search the selected subtitle's lines and jump to the one picked.</summary>
+    /// <summary>
+    /// Ctrl+F for dialogue: search the selected subtitle's lines and jump to the one picked.
+    /// Playback pauses while searching, so cancelling does not lose the place; afterwards it
+    /// resumes only if it was playing before.
+    /// </summary>
     async Task SearchDialogue(Mpv m)
+    {
+        bool wasPlaying;
+        try
+        {
+            wasPlaying = m.Get("pause") == "no";
+            if (wasPlaying) m.Set("pause", "yes");
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
+        try { await SearchDialoguePaused(m); }
+        finally
+        {
+            if (wasPlaying && _mpv == m)
+            {
+                try { m.Set("pause", "no"); }
+                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+            }
+        }
+    }
+
+    async Task SearchDialoguePaused(Mpv m)
     {
         DialogueSearch.SelectedSubtitle? selected;
         try { selected = DialogueSearch.SelectedTrack(m); }
@@ -5204,7 +5228,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (DialogueSearchDialog.Show(this, cues, subtitleName) is not { } cue || _mpv != m) return;
         try
         {
-            m.Command("seek", cue.Start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
+            // Land a second before the line so its first word is not clipped. A positive
+            // sub-delay shows subtitles later, so the line is spoken at cue.Start + sub-delay
+            // in video time; honour the delay the user dialled in.
+            var subDelay = double.TryParse(m.Get("sub-delay"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 0;
+            var target = Math.Max(0, cue.Start + subDelay - 1.0);
+            m.Command("seek", target.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
             m.ShowText(Timecode.Format(cue.Start) + "  " + cue.Text, 3000);
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
