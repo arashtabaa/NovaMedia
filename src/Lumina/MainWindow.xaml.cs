@@ -2983,6 +2983,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ShelfShowGenres.SetItems(HomeShelves.Genres(_entries, "show"));
         ShelfTopRated.SetItems(HomeShelves.TopRated(_entries, "movie"));
         ShelfRecent.SetItems(LibraryEntry.RecentlyAdded(_entries));
+        FillHomeSnapshots();
         // Shelves that would only repeat the one above are left out; the tiles still lead to the full lists.
         ShelfUnwatched.SetItems(unwatched.Count < _entries.Count ? unwatched.Take(20) : Array.Empty<LibraryEntry>());
         var big = _entries.Count > 8;
@@ -2992,6 +2993,41 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ArrangeHome();
         FitBillboard();
         UpdateBillboardPlayback();
+    }
+
+    /// <summary>Recent snapshots on Home, newest first; the row hides itself when there are none.</summary>
+    void FillHomeSnapshots()
+    {
+        HomeSnapshotTiles.Children.Clear();
+        List<Db.Snapshot> moments;
+        try
+        {
+            moments = Db.Snapshots()
+                .Where(m => File.Exists(m.ImagePath) && !IsLockedPath(m.SourcePath ?? ""))
+                .Take(12).ToList();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { moments = new List<Db.Snapshot>(); }
+        HomeSnapshots.Visibility = moments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var moment in moments)
+        {
+            var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+                onOpen: () => { SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(moment.Id); },
+                onPlay: () => PlayFromSnapshot(moment),
+                onFavorite: () =>
+                {
+                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
+                    FillHomeSnapshots();
+                });
+            tile.Margin = new Thickness(0, 0, 10, 0);
+            HomeSnapshotTiles.Children.Add(tile);
+        }
+    }
+
+    void OnHomeSnapshotsSeeAll(object sender, RoutedEventArgs e)
+    {
+        SetNav("snapshots");
+        ShowPage(Page.Snapshots);
+        SnapshotsPage.Open();
     }
 
     void RefreshBillboard()
@@ -3093,7 +3129,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var shelves = new Dictionary<string, FrameworkElement>
         {
             ["favourites"] = ShelfFavourites, ["collections"] = ShelfCollections, ["recent"] = ShelfRecent, ["filmgenres"] = ShelfFilmGenres,
-            ["showgenres"] = ShelfShowGenres, ["unwatched"] = ShelfUnwatched, ["toprated"] = ShelfTopRated, ["movies"] = ShelfMovies, ["shows"] = ShelfShows,
+            ["showgenres"] = ShelfShowGenres, ["unwatched"] = ShelfUnwatched, ["toprated"] = ShelfTopRated, ["movies"] = ShelfMovies, ["shows"] = ShelfShows, ["snapshots"] = HomeSnapshots,
         };
         var (order, hidden) = HomeLayout.Parse(AppSettings.Get("interface.homeRows"));
         var desired = order.Where(id => !hidden.Contains(id)).Select(id => shelves[id]).ToList();

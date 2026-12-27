@@ -45,6 +45,7 @@ public partial class SnapshotsPage : UserControl
     Point _dragStart;
     SnapshotLightboxLogic.Zoom _dragZoom;
     int _lightboxSeq;
+    long? _pendingMomentId;
     readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
 
     public SnapshotsPage()
@@ -82,6 +83,14 @@ public partial class SnapshotsPage : UserControl
 
     public void Refresh() => _ = ReloadAsync();
 
+    /// <summary>Opens the gallery straight into one moment's large view (the Home snapshots row lands here).</summary>
+    public void OpenMoment(long momentId)
+    {
+        _pendingMomentId = momentId;
+        _shownCount = BatchSize;
+        _ = ReloadAsync();
+    }
+
     async Task ReloadAsync()
     {
         var seq = ++_reloadSeq;
@@ -106,6 +115,11 @@ public partial class SnapshotsPage : UserControl
         _all = visible;
         _folderMissing = folderMissing;
         Render();
+        if (_pendingMomentId is { } pending)
+        {
+            _pendingMomentId = null;
+            if (_flat.FirstOrDefault(m => m.Id == pending) is { } moment) ShowLightbox(moment);
+        }
     }
 
     // ---------- rendering ----------

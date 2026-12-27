@@ -49,6 +49,18 @@ public class HomeLayoutTests
         Assert.True(HomeLayout.IsDefault(HomeLayout.Format(Standard, new HashSet<string>())));
     }
 
+    [Fact]
+    public void SnapshotsRowSitsAfterRecentlyAddedAndJoinsOlderLayoutsShown()
+    {
+        Assert.Equal("snapshots", Standard[Array.IndexOf(Standard, "recent") + 1]);
+        // A layout saved before the row existed keeps its order; Snapshots appears shown at the end.
+        var older = string.Join("+", Standard.Where(id => id != "snapshots"));
+        var (order, hidden) = HomeLayout.Parse(older);
+        Assert.Equal(Standard.Where(id => id != "snapshots"), order.Take(order.Count - 1));
+        Assert.Equal("snapshots", order[^1]);
+        Assert.DoesNotContain("snapshots", hidden);
+    }
+
     sealed class LayoutEq : IEqualityComparer<(List<string>, HashSet<string>)>
     {
         public bool Equals((List<string>, HashSet<string>) a, (List<string>, HashSet<string>) b) => a.Item1.SequenceEqual(b.Item1) && a.Item2.SetEquals(b.Item2);
