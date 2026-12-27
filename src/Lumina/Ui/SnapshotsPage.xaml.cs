@@ -199,7 +199,6 @@ public partial class SnapshotsPage : UserControl
                     var tile = CreateTile(moment, w, h,
                         onOpen: () => ShowLightbox(moment),
                         onPlay: () => PlayRequested?.Invoke(moment),
-                        onFavorite: () => ToggleFavorite(moment),
                         onDelete: () => DeleteMoment(moment));
                     tile.Margin = new Thickness(0, 0, Gap, 0);
                     _tiles[moment.Id] = tile;
@@ -256,7 +255,7 @@ public partial class SnapshotsPage : UserControl
         else if (ChipFavorites.IsChecked == true && SearchBox.Text.Trim().Length == 0)
         {
             EmptyTitle.Text = "No favorites yet";
-            EmptyBody.Text = "Star a snapshot and it will wait for you here.";
+            EmptyBody.Text = "Open a snapshot and add it to favorites from its menu; it will wait for you here.";
         }
         else
         {
@@ -267,9 +266,12 @@ public partial class SnapshotsPage : UserControl
 
     // ---------- tiles ----------
 
-    /// <summary>One moment as a tile. Shared with the details page shelf.</summary>
+    /// <summary>
+    /// One moment as a tile, shared with Home and the details page shelf. No star on the tile:
+    /// favoriting lives inside the large view only, so the picture stays clean.
+    /// </summary>
     public static Border CreateTile(Db.Snapshot moment, double width, double height,
-        Action onOpen, Action onPlay, Action onFavorite, Action? onDelete = null)
+        Action onOpen, Action onPlay, Action? onDelete = null)
     {
         var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
         _ = LoadThumbAsync(image, moment.ImagePath, 640);
@@ -338,23 +340,6 @@ public partial class SnapshotsPage : UserControl
         play.Click += (_, e) => { e.Handled = true; onPlay(); };
         grid.Children.Add(play);
 
-        var star = new Button
-        {
-            Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0.85,
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
-            Style = TryStyle("Lumina.Btn.Glass"),
-            Content = new Wpf.Ui.Controls.SymbolIcon
-            {
-                Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = moment.Favorite, FontSize = 17,
-                Foreground = moment.Favorite ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White,
-            },
-        };
-        System.Windows.Automation.AutomationProperties.SetName(star, moment.Favorite ? "Remove from favorites" : "Add to favorites");
-        star.ToolTip = moment.Favorite ? "Favorited" : "Add to favorites";
-        star.Click += (_, e) => { e.Handled = true; onFavorite(); };
-        grid.Children.Add(star);
-
         var tile = new Border
         {
             Width = width, Height = height, CornerRadius = new CornerRadius(14),
@@ -373,11 +358,10 @@ public partial class SnapshotsPage : UserControl
             overlay.Opacity = on ? 1 : 0;
             play.Opacity = on ? 1 : 0;
             play.IsHitTestVisible = on;
-            star.Opacity = on || moment.Favorite ? 1 : 0.85;
             image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
         }
-        // Keyboard focus on the star or play button reveals them exactly like hover does.
-        foreach (var btn in new[] { play, star })
+        // Keyboard focus on the play button reveals it exactly like hover does.
+        foreach (var btn in new[] { play })
         {
             btn.GotKeyboardFocus += (_, _) => Reveal(true);
             btn.LostKeyboardFocus += (_, _) => { if (!tile.IsKeyboardFocusWithin && !tile.IsMouseOver) Reveal(false); };
@@ -392,14 +376,14 @@ public partial class SnapshotsPage : UserControl
         tile.LostKeyboardFocus += (_, _) => { Reveal(false); tile.BorderBrush = Brushes.Transparent; };
         tile.MouseLeftButtonUp += (_, e) =>
         {
-            // The play and star buttons sit on the tile; their clicks are theirs, not an open.
+            // The play button sits on the tile; its click is its own, not an open.
             for (var d = e.OriginalSource as DependencyObject; d != null && d != tile; d = VisualTreeHelper.GetParent(d))
                 if (d is Button) return;
             onOpen();
         };
         tile.KeyDown += (_, e) =>
         {
-            if (e.OriginalSource is Button) return;   // the star and play buttons act for themselves
+            if (e.OriginalSource is Button) return;   // the play button acts for itself
             if (e.Key is Key.Enter or Key.Space) { e.Handled = true; onOpen(); }
             else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
         };
@@ -832,6 +816,7 @@ public partial class SnapshotsPage : UserControl
                 case Key.Left: StepLightbox(-1); e.Handled = true; break;
                 case Key.Right: StepLightbox(1); e.Handled = true; break;
                 case Key.Delete: if (_lightboxMoment is { } m) DeleteMoment(m); e.Handled = true; break;
+                case Key.F: if (_lightboxMoment is { } fav) ToggleFavorite(fav); e.Handled = true; break;
             }
             return;
         }

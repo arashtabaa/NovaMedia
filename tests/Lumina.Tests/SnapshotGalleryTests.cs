@@ -346,8 +346,13 @@ public class SnapshotGalleryLogicTests
     public void FavoritesAndHiddenAreRespected()
     {
         var moments = new[] { M(1, "A", fav: true), M(2, "B"), M(3, "C", fav: true) };
-        Assert.Equal(2, SnapshotGalleryLogic.Filter(moments, null, true).Count);
+        Assert.Equal(new long[] { 1, 3 }, SnapshotGalleryLogic.Filter(moments, null, true).Select(m => m.Id));
         Assert.Single(SnapshotGalleryLogic.Filter(moments, null, true, m => m.Id == 3));
+        // Toggling inside the large view replaces the moment; the filter follows at once, both ways.
+        var toggled = moments.Select(m => m.Id == 2 ? m with { Favorite = true } : m).ToArray();
+        Assert.Equal(new long[] { 1, 2, 3 }, SnapshotGalleryLogic.Filter(toggled, null, true).Select(m => m.Id));
+        var untoggled = toggled.Select(m => m.Id == 1 ? m with { Favorite = false } : m).ToArray();
+        Assert.Equal(new long[] { 2, 3 }, SnapshotGalleryLogic.Filter(untoggled, null, true).Select(m => m.Id));
     }
 
     [Fact]

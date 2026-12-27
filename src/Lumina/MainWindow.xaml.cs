@@ -3054,12 +3054,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
                 onOpen: () => { SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(moment.Id); },
-                onPlay: () => PlayFromSnapshot(moment),
-                onFavorite: () =>
-                {
-                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
-                    FillHomeSnapshots();
-                });
+                onPlay: () => PlayFromSnapshot(moment));
             tile.Margin = new Thickness(0, 0, 10, 0);
             HomeSnapshotTiles.Children.Add(tile);
         }
@@ -5283,12 +5278,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
                 onOpen: () => { _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
-                onPlay: () => PlayFromSnapshot(moment),
-                onFavorite: () =>
-                {
-                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
-                    FillDetailsSnapshots(en);
-                });
+                onPlay: () => PlayFromSnapshot(moment));
             tile.Margin = new Thickness(0, 0, 10, 0);
             DSnapshots.Children.Add(tile);
         }
