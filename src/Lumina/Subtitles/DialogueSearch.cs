@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -8,10 +9,10 @@ using Lumina.Player;
 namespace Lumina.Subtitles;
 
 /// <summary>
-/// "Ctrl+F for dialogue": parses an external subtitle file (SRT, WebVTT or ASS/SSA) into timed
-/// plain-text cues and finds the lines matching a typed phrase, so playback can jump to one.
-/// Embedded subtitle tracks are out of scope for now: mpv exposes no reliable way to read a whole
-/// embedded track's text, only the cue currently on screen.
+/// "Ctrl+F for dialogue": parses the selected subtitle into timed plain-text cues and finds the
+/// lines matching a typed phrase, so playback can jump to one. External files (SRT, WebVTT,
+/// ASS/SSA) are parsed here; embedded text tracks are read out of the container by
+/// <see cref="EmbeddedSubtitles"/>, since mpv only exposes the cue currently on screen.
 /// </summary>
 public static partial class DialogueSearch
 {
@@ -26,24 +27,59 @@ public static partial class DialogueSearch
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
 
-    /// <summary>
-    /// The external file behind the selected subtitle track, or null when the selected track is
-    /// embedded (or no subtitle is selected). <paramref name="hasSelectedTrack"/> tells those apart
-    /// so the caller can explain the right thing.
-    /// </summary>
-    public static string? SelectedExternalFile(Mpv m, out bool hasSelectedTrack)
+    /// <summary>Everything the caller needs about the selected subtitle track.</summary>
+    /// <param name="ExternalFile">Sidecar/downloaded file behind the track, or null when embedded.</param>
+    /// <param name="Hints">mpv's view of the track, for finding it inside the container.</param>
+    /// <param name="MediaPath">The playing file's path, for embedded extraction; null for streams.</param>
+    public sealed record SelectedSubtitle(string? ExternalFile, EmbeddedSubtitles.TrackHints Hints, string? MediaPath);
+
+    /// <summary>The selected subtitle track, or null when no subtitle is selected.</summary>
+    public static SelectedSubtitle? SelectedTrack(Mpv m)
     {
-        hasSelectedTrack = false;
         if (!int.TryParse(m.Get("track-list/count"), out var n)) return null;
+        int embeddedOrdinal = 0;
         for (int i = 0; i < n; i++)
         {
             if (m.Get($"track-list/{i}/type") != "sub") continue;
-            if (m.Get($"track-list/{i}/selected") != "yes") continue;
-            hasSelectedTrack = true;
             var file = m.Get($"track-list/{i}/external-filename");
-            return string.IsNullOrWhiteSpace(file) || file.Contains("://", StringComparison.Ordinal) ? null : file;
+            bool external = !string.IsNullOrWhiteSpace(file);
+            if (m.Get($"track-list/{i}/selected") != "yes")
+            {
+                if (!external) embeddedOrdinal++;
+                continue;
+            }
+            var hints = new EmbeddedSubtitles.TrackHints(
+                m.Get($"track-list/{i}/codec"), m.Get($"track-list/{i}/lang"), m.Get($"track-list/{i}/title"),
+                embeddedOrdinal,
+                int.TryParse(m.Get($"track-list/{i}/ff-index"), out var ff) ? ff : null);
+            var media = m.Get("path");
+            return new SelectedSubtitle(
+                external && !file!.Contains("://", StringComparison.Ordinal) ? file : null,
+                hints,
+                string.IsNullOrWhiteSpace(media) || media.Contains("://", StringComparison.Ordinal) ? null : media);
         }
         return null;
+    }
+
+    // Extracted embedded cues, kept for the session: reopening Ctrl+F on the same film and track
+    // is instant instead of re-walking the container. Keyed by file identity plus track hints.
+    static readonly ConcurrentDictionary<string, List<Cue>> EmbeddedCache = new();
+
+    /// <summary>
+    /// Cues from the selected embedded track of a local media file, or null when that track cannot
+    /// be read as text. Blocking file work; call off the UI thread.
+    /// </summary>
+    public static List<Cue>? LoadEmbedded(string mediaPath, EmbeddedSubtitles.TrackHints hints)
+    {
+        var info = new FileInfo(mediaPath);
+        string key = string.Join('|', mediaPath, info.Length, info.LastWriteTimeUtc.Ticks,
+            hints.Codec, hints.Lang, hints.Title, hints.SubtitleOrdinal, hints.FfIndex);
+        if (EmbeddedCache.TryGetValue(key, out var cached)) return cached;
+        using var stream = new FileStream(mediaPath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.RandomAccess);
+        var cues = EmbeddedSubtitles.Extract(stream, hints);
+        if (cues != null) EmbeddedCache[key] = cues;
+        return cues;
     }
 
     /// <summary>Reads and parses a subtitle file, decoding UTF-8, UTF-16 and legacy Windows-1256 like <see cref="SubtitleBidi"/>.</summary>
@@ -165,7 +201,7 @@ public static partial class DialogueSearch
         return cues;
     }
 
-    static string PlainText(string text) =>
+    internal static string PlainText(string text) =>
         WhitespaceRegex().Replace(WebUtility.HtmlDecode(MarkupRegex().Replace(text, "")), " ").Trim();
 
     /// <summary>"1:02:03,500", "02:03.500" and ASS "0:02:03.50" to seconds. Unparseable reads as 0.</summary>
