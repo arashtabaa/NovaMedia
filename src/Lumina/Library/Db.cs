@@ -1018,6 +1018,17 @@ public static class Db
             ("@ep", episode), ("@pos", positionSec)).ExecuteNonQuery() > 0;
     }
 
+    /// <summary>
+    /// Gives a moment its source file from a confident library match, so Play from here works.
+    /// Only a row with no file yet is attached; a recorded source is never replaced by a match.
+    /// </summary>
+    public static bool AttachSnapshotSource(long id, string sourcePath)
+    {
+        using var c = Open();
+        return Cmd(c, "UPDATE snapshots SET source_path=@s WHERE id=@i AND source_path IS NULL",
+            ("@s", sourcePath), ("@i", id)).ExecuteNonQuery() > 0;
+    }
+
     public static void SetSnapshotFavorite(long id, bool on)
     {
         using var c = Open();

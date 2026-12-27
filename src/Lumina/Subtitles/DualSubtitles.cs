@@ -88,6 +88,22 @@ public static class DualSubtitles
     public static bool NeedsExternalHint(IReadOnlyList<SubTrackChoice> tracks, int? primaryId) =>
         SecondaryCandidates(tracks, primaryId).Count == 0;
 
+    public enum SecondRoute { Ready, AlreadyPrimary, NotLoaded }
+
+    /// <summary>
+    /// Where a subtitle file brought in for the second slot (picked from disk, or downloaded
+    /// online) must go: the track carrying that file becomes secondary, the primary is never
+    /// touched, and a file that is already the main subtitle is refused instead of duplicated.
+    /// </summary>
+    public static (SecondRoute Route, int? TrackId) RouteFileToSecond(
+        IReadOnlyList<SubTrackChoice> tracks, int? primaryId, string file)
+    {
+        var track = tracks.FirstOrDefault(t => SameFile(t.ExternalFile, file));
+        if (track is null) return (SecondRoute.NotLoaded, null);
+        if (track.Id == primaryId) return (SecondRoute.AlreadyPrimary, track.Id);
+        return (SecondRoute.Ready, track.Id);
+    }
+
     /// <summary>The secondary track to restore: text tracks only, never the primary track itself.</summary>
     public static int? ChooseSecondary(IReadOnlyList<SubTrackChoice> tracks, int? primaryId, SubTrackChoice? remembered) =>
         Choose(tracks, primaryId, remembered, textOnly: true);

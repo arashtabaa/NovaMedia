@@ -541,6 +541,86 @@ public class SnapshotGalleryLogicTests
     }
 
     [Fact]
+    public void LibraryMatchAttachesOnlyOneConfidentFile()
+    {
+        MediaItem Ep(string path, string title = "Harry Potter", int s = 1, int e = 1) =>
+            new() { Path = path, Kind = "show", Title = title, Season = s, Episode = e };
+        var parsed = new ParsedSnapshotName("Harry Potter", null, 1, 1, 851, null);
+        var library = new[] { Ep(@"C:\Shows\HP.S01E01.mkv"), Ep(@"C:\Shows\HP.S01E02.mkv", e: 2) };
+
+        var match = SnapshotGalleryLogic.MatchLibrary(parsed, library, fileExists: _ => true);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Matched, match.Status);
+        Assert.Equal(@"C:\Shows\HP.S01E01.mkv", match.Item!.Path);
+
+        // Two copies of the same episode: ambiguous, never guessed.
+        var dup = library.Append(Ep(@"D:\Backup\HP.S01E01.mkv")).ToArray();
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Ambiguous,
+            SnapshotGalleryLogic.MatchLibrary(parsed, dup, fileExists: _ => true).Status);
+
+        // Not in the library, locked, missing on disk, and no scene time in the name.
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoMatch,
+            SnapshotGalleryLogic.MatchLibrary(parsed, Array.Empty<MediaItem>(), fileExists: _ => true).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Locked,
+            SnapshotGalleryLogic.MatchLibrary(parsed, library, isLocked: _ => true, fileExists: _ => true).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoMatch,
+            SnapshotGalleryLogic.MatchLibrary(parsed, library, fileExists: _ => false).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoScene,
+            SnapshotGalleryLogic.MatchLibrary(parsed with { PositionSec = null }, library, fileExists: _ => true).Status);
+
+        // A film matches on title and year; the wrong year is a different film.
+        var film = new ParsedSnapshotName("Dune Part Two", 2024, null, null, 5050, null);
+        var films = new[]
+        {
+            new MediaItem { Path = @"C:\Films\Dune2.mkv", Kind = "movie", Title = "Dune: Part Two", FileTitle = "Dune Part Two", Year = 2024 },
+            new MediaItem { Path = @"C:\Films\Dune1984.mkv", Kind = "movie", Title = "Dune Part Two", Year = 1984 },
+        };
+        var filmMatch = SnapshotGalleryLogic.MatchLibrary(film, films, fileExists: _ => true);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Matched, filmMatch.Status);
+        Assert.Equal(@"C:\Films\Dune2.mkv", filmMatch.Item!.Path);
+
+        // Attachments: only rows with a known scene and no file yet.
+        var rows = new[]
+        {
+            new Db.Snapshot(1, @"C:\Pics\a.jpg", null, "Harry Potter", "show", null, 1, 1, 851, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(2, @"C:\Pics\b.jpg", @"C:\Shows\HP.S01E01.mkv", "Harry Potter", "show", null, 1, 1, 851, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(3, @"C:\Pics\mpv-shot0005.jpg", null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+        };
+        var attachments = SnapshotGalleryLogic.LibraryAttachments(rows, library, fileExists: _ => true);
+        Assert.Equal(new[] { (1L, @"C:\Shows\HP.S01E01.mkv") }, attachments);
+    }
+
+    [Fact]
+    public void NamingWarningOnlyWhenNamesDoNotDescribeThemselves()
+    {
+        // The recommended style, and every scene-time format that keeps the scene: no warning.
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeDateLetters));
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeDash));
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {season}{episode} - {time}", SnapshotNaming.TimeLetters));
+
+        // Numbered, title-date, file-time and no-time names lose something; the warning says what.
+        var numbered = SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleNumbered, null, SnapshotNaming.TimeDateLetters);
+        Assert.Contains("the title", numbered);
+        Assert.Contains("the season and episode", numbered);
+        Assert.Contains("the scene time", numbered);
+        Assert.Contains("Play from here", numbered);
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleDate, null, SnapshotNaming.TimeDateLetters));
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeNone));
+        Assert.Contains("the title", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleFileTime, null, SnapshotNaming.TimeDateLetters));
+        // A custom template without the episode or the time warns; adding them clears it.
+        Assert.Contains("the season and episode", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {time}", SnapshotNaming.TimeLetters));
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {season}{episode}", SnapshotNaming.TimeLetters));
+    }
+
+    [Fact]
     public void CountLineReadsNaturally()
     {
         Assert.Equal("No moments yet", SnapshotGalleryLogic.CountLine(Array.Empty<Db.Snapshot>()));

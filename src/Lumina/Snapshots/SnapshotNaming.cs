@@ -331,6 +331,51 @@ public static class SnapshotNaming
                 ? v : null;
     }
 
+    /// <summary>
+    /// The Settings warning for a naming choice whose file names do not describe themselves,
+    /// or null when they do. Decided by round trip: build the name for a sample episode and a
+    /// sample film exactly as capture would, read it back with <see cref="TryParseName"/>, and
+    /// name whatever did not survive. The recommended Title and scene time needs no warning.
+    /// Snapshots taken here are recorded either way; the name alone matters when another copy
+    /// of the app imports the folder, or the record is gone.
+    /// </summary>
+    public static string? NamingWarning(string style, string? template, string timeFormat)
+    {
+        var taken = new DateTime(2026, 12, 27, 16, 39, 5);
+        var episode = new SnapshotMomentInfo("Severance", 2022, 2, 4, 2462, null,
+            @"C:\Shows\Severance.S02E04.mkv", taken);
+        var movie = new SnapshotMomentInfo("Dune Part Two", 2024, null, null, 5050, null,
+            @"C:\Films\Dune.Part.Two.2024.mkv", taken);
+        var missing = new List<string>();
+        void Check(SnapshotMomentInfo info, bool isEpisode)
+        {
+            var name = BuildBaseName(style, template, info, 7, timeFormat);
+            if (!TryParseName(name, out var p))
+            {
+                if (!missing.Contains("the title")) missing.Add("the title");
+                if (isEpisode && !missing.Contains("the season and episode")) missing.Add("the season and episode");
+                if (!missing.Contains("the scene time")) missing.Add("the scene time");
+                return;
+            }
+            if (!string.Equals(p.Title, info.Title, StringComparison.OrdinalIgnoreCase)
+                && !missing.Contains("the title"))
+                missing.Add("the title");
+            if (isEpisode && (p.Season != info.Season || p.Episode != info.Episode)
+                && !missing.Contains("the season and episode"))
+                missing.Add("the season and episode");
+            if (p.PositionSec is null && !missing.Contains("the scene time"))
+                missing.Add("the scene time");
+        }
+        Check(episode, true);
+        Check(movie, false);
+        if (missing.Count == 0) return null;
+        return $"Warning: with this naming, a snapshot file name does not carry {string.Join(", ", missing)}. "
+            + "Snapshots taken here are still recorded with everything, but if another copy of Nova Media "
+            + "imports this folder, or the record is lost, the picture may not be recognized, grouped under "
+            + "its title, or returned to its scene with Play from here. Choose Title and scene time to keep "
+            + "names self-describing, or keep this knowingly.";
+    }
+
     /// <summary>Next Snapshot NNNN number: one past the highest already there, so deletions
     /// and unrelated pictures never make numbered naming reuse or skip backwards.</summary>
     public static int NextNumber(IEnumerable<string> existingFileNames)
