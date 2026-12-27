@@ -370,6 +370,9 @@ local function menu_items(name)
         items[#items + 1] = { label = "Skip marks...", dim = true, reopen = "marks", run = function() end }
     elseif name == "marks" then
         for _, m in ipairs(mark_items()) do items[#items + 1] = { label = m.label, dim = m.dim, run = m.run } end
+    elseif name == "snap" then
+        items[#items + 1] = { label = "Take snapshot", run = function() mp.commandv("script-message", "lumina-snapshot") end }
+        items[#items + 1] = { label = "Open snapshot gallery", dim = true, run = function() mp.commandv("script-message", "lumina-snapshot-gallery") end }
     elseif name == "speed" then
         local cur = mp.get_property_number("speed") or 1
         for _, v in ipairs({ 0.5, 0.75, 1.0, 1.25, 1.5, 2.0 }) do
@@ -382,8 +385,8 @@ end
 local function open_menu(name)
     if is_dock() then
         local map = { cc = "subs", audio = "audio", devices = "audio", speed = "playback", chapters = "chapters", bookmarks = "bookmarks", marks = "bookmarks" }
-        if map[name] then dock_open_panel(map[name]) end
-        return
+        if map[name] then dock_open_panel(map[name]) return end
+        if name ~= "snap" then return end   -- the snapshot menu has no dock tab; it stays a small popup in every style
     end
     if st.menu and st.menu.name == name then st.menu = nil
     else
@@ -1512,7 +1515,7 @@ dock_draw = function(R, w, h)
     local docked = dock_docked()
 
     L = {}
-    local playing_title = st.title or mp.get_property("media-title") or ""
+    local playing_title = st.title or ""   -- never the raw file name: the host sends the clean title
     local recent = (st.mx and st.my and in_rect(R.close, st.mx, st.my)) or paused() or eof()
     if not docked then
         scrim_top(w, 130 * d, 0.5)
@@ -1728,7 +1731,7 @@ local function draw()
     scrim_top(w, 150 * s, 0.50)
 
     -- title
-    local title = st.title or mp.get_property("media-title") or ""
+    local title = st.title or ""   -- never the raw file name: the host sends the clean title
     local tx = R.close and R.close.x + R.close.w + 24 * s or M     -- the title starts after the Close button when there is one
     text(tx, 22 * s, clip_text_basic(title, R.compact and 34 or 120), (R.compact and 20 or 30) * s, C.text, 0, 7, true, FONT_BOLD)
     if R.compact then   -- the miniplayer's queue card: what comes next
@@ -2201,8 +2204,8 @@ local function activate(name)
     elseif name == "next" then mp.commandv("script-message", "lumina-next")
     elseif name == "mute" then mp.commandv("cycle", "mute")
     elseif name == "snap" then
-        mp.commandv("screenshot")
-        toast("Snapshot saved")
+        -- The host names and records the moment and toasts the saved file name; right-click offers the gallery.
+        mp.commandv("script-message", "lumina-snapshot")
     elseif name:sub(1, 5) == "menu:" then
         local it = st.menu and st.menu.items[tonumber(name:sub(6))]
         st.menu = nil
@@ -2242,6 +2245,12 @@ mp.add_forced_key_binding("mbtn_left", "lumina_click", function(e)
     end
 end, { complex = true })
 
+mp.add_forced_key_binding("mbtn_right", "lumina_right_click", function(e)
+    if e.event ~= "down" then return end
+    local x, y = mp.get_mouse_pos()
+    if hit(x, y) == "snap" then open_menu("snap") end
+end, { complex = true })
+
 mp.register_script_message("lumina-thumbs-state", function(v)
     opt.thumbs = (v == "yes") and "yes" or "no"
     if opt.thumbs ~= "yes" then thumb_off() end
@@ -2252,6 +2261,10 @@ end)
 mp.register_script_message("lumina-title", function(t, sub)
     st.title, st.subtitle = t, sub
     dirty = true
+end)
+
+mp.register_event("start-file", function()
+    st.title, st.subtitle = nil, nil   -- a new file starts with no heading until the host sends its clean title
 end)
 
 mp.register_event("file-loaded", function()

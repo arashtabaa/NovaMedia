@@ -147,6 +147,15 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
 
     public bool On { get; private set; }
 
+    /// <summary>Raised after every enter and exit, however it was triggered, so layout that depends on
+    /// fullscreen (the file name strip above the picture) can never be left in the previous state.</summary>
+    public event Action? Changed;
+
+    /// <summary>The file name strip above the picture exists only for windowed playback with the setting on.
+    /// In fullscreen it is always collapsed, whatever came before.</summary>
+    public static bool TitleStripVisible(bool stageVisible, bool fullscreen, bool showFileName) =>
+        stageVisible && !fullscreen && showFileName;
+
     /// <summary>While the startup intro plays, another program taking the foreground must not push the intro aside.</summary>
     public bool HoldForeground { get; set; }
 
@@ -677,6 +686,7 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
         Frame(hwnd, true);
         MarkFullscreen(hwnd, true);
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        Changed?.Invoke();
     }
 
     public void Exit()
@@ -732,5 +742,6 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
             window.Height = _bounds.Height;
         }
         if (_state == WindowState.Maximized) window.WindowState = WindowState.Maximized;
+        Changed?.Invoke();
     }
 }

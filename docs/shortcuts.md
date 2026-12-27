@@ -22,7 +22,7 @@ These are the defaults. Rebind any of them in **Settings, Controls**; Lumina war
 | `Backspace` | Normal speed |
 | `.` / `,` | Step one frame forward / back |
 | `Page Down` / `Page Up` | Next / previous chapter |
-| `s` | Snapshot |
+| `s` | Snapshot (saved to the Snapshots gallery; right-click the camera button for the gallery) |
 | `y` | Add or remove a bookmark at this moment |
 | `h` | Hide or show the controller |
 | `w` | Miniplayer |

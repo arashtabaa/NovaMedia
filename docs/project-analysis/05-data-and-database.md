@@ -48,7 +48,8 @@ Lumina persists data across four distinct storage mechanisms:
 12. **`playlist_items`**: *(v2)* `playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE`, `pos INTEGER NOT NULL`, `path TEXT NOT NULL`, `title TEXT NOT NULL`, `PRIMARY KEY(playlist_id, pos)`.
 13. **`smart_playlists`**: *(v13)* `id INTEGER PRIMARY KEY`, `name TEXT UNIQUE NOT NULL COLLATE NOCASE`, `rules TEXT NOT NULL` (JSON `SmartRules`), `created_at INTEGER NOT NULL`.
 14. **`favourite`**: *(v4)* `kind TEXT NOT NULL`, `tmdb_id INTEGER NOT NULL`, `added_at INTEGER NOT NULL`, `PRIMARY KEY(kind, tmdb_id)`.
-15. **`bookmarks`**: *(v5)* `id INTEGER PRIMARY KEY`, `path TEXT NOT NULL`, `position_sec REAL NOT NULL`, `label TEXT NOT NULL`, `created_at INTEGER NOT NULL`. *(Has the schema's only explicit secondary index: `CREATE INDEX bookmarks_path ON bookmarks(path)`.)*
+15. **`bookmarks`**: *(v5)* `id INTEGER PRIMARY KEY`, `path TEXT NOT NULL`, `position_sec REAL NOT NULL`, `label TEXT NOT NULL`, `created_at INTEGER NOT NULL`. *(Index: `bookmarks_path`.)*
+15b. **`snapshots`**: *(v16)* `id INTEGER PRIMARY KEY`, `image_path TEXT UNIQUE COLLATE NOCASE`, `source_path TEXT`, `title TEXT`, `kind TEXT`, `year/season/episode INTEGER`, `position_sec/duration_sec REAL`, `dialogue TEXT`, `created_at INTEGER`, `width/height INTEGER`, `favorite INTEGER`. Saved moments for the Snapshots gallery; a null `source_path` is an imported picture with no scene to return to. *(Indexes: `snapshots_source`, `snapshots_created`.)*
 16. **`collections`**: *(v8)* `id INTEGER PRIMARY KEY`, `name TEXT UNIQUE NOT NULL COLLATE NOCASE`, `created_at INTEGER NOT NULL`.
 17. **`collection_items`**: *(v8)* `collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE`, `ref TEXT NOT NULL COLLATE NOCASE`, `added_at INTEGER NOT NULL`, `PRIMARY KEY(collection_id, ref)`.
 

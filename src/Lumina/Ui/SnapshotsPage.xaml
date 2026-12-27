@@ -1,0 +1,136 @@
+<UserControl x:Class="Lumina.SnapshotsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Focusable="False">
+    <Grid>
+        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <StackPanel Margin="36,14,36,48">
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Snapshots" Style="{StaticResource Lumina.Text.Page}" />
+                        <TextBlock x:Name="CountLine" Style="{StaticResource Lumina.Text.Muted}" Margin="0,4,0,0" />
+                    </StackPanel>
+                    <Button Grid.Column="1" x:Name="OpenFolderBtn" Style="{StaticResource Lumina.Btn.Secondary}"
+                            VerticalAlignment="Center" Click="OnOpenFolder" AutomationProperties.Name="Open snapshot folder">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="FolderOpen24" FontSize="17" Margin="0,0,8,0" />
+                            <TextBlock Text="Open folder" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Toolbar: search, favorites, grouping, sort -->
+                <WrapPanel Margin="0,10,0,18">
+                    <Grid Width="300" Margin="0,0,14,8">
+                        <TextBox x:Name="SearchBox" Style="{StaticResource Lumina.Input}" Padding="38,9,12,9"
+                                 TextChanged="OnSearchChanged" AutomationProperties.Name="Search snapshots by title or dialogue" />
+                        <ui:SymbolIcon Symbol="Search20" FontSize="17" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                       Margin="12,0,0,0" IsHitTestVisible="False"
+                                       Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                        <TextBlock x:Name="SearchHint" Text="Search title or dialogue" Margin="38,0,12,0"
+                                   VerticalAlignment="Center" IsHitTestVisible="False"
+                                   Style="{StaticResource Lumina.Text.Muted}" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,14,8" VerticalAlignment="Center">
+                        <RadioButton x:Name="ChipAll" Content="All" GroupName="snapfav" IsChecked="True"
+                                     Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
+                        <RadioButton x:Name="ChipFavorites" Content="Favorites" GroupName="snapfav"
+                                     Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,14,8" VerticalAlignment="Center">
+                        <RadioButton x:Name="GroupAll" Content="All moments" GroupName="snapgroup" IsChecked="True"
+                                     Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
+                        <RadioButton x:Name="GroupByTitle" Content="By title" GroupName="snapgroup"
+                                     Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
+                    </StackPanel>
+                    <ComboBox x:Name="SortBox" Width="170" Margin="0,0,0,8" VerticalAlignment="Center"
+                              SelectionChanged="OnSortChanged" AutomationProperties.Name="Sort snapshots">
+                        <ComboBoxItem Content="Newest first" IsSelected="True" />
+                        <ComboBoxItem Content="Oldest first" />
+                        <ComboBoxItem Content="Title" />
+                    </ComboBox>
+                </WrapPanel>
+
+                <!-- Designed empty states -->
+                <Border x:Name="EmptyBox" Style="{StaticResource Lumina.Group}" Padding="36,44" Visibility="Collapsed">
+                    <StackPanel HorizontalAlignment="Center" MaxWidth="520">
+                        <ui:SymbolIcon Symbol="Camera24" FontSize="40" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource Lumina.Brush.TextFaint}" />
+                        <TextBlock x:Name="EmptyTitle" Style="{StaticResource Lumina.Text.Section}"
+                                   HorizontalAlignment="Center" Margin="0,16,0,8" TextAlignment="Center" />
+                        <TextBlock x:Name="EmptyBody" Style="{StaticResource Lumina.Text.Muted}"
+                                   TextWrapping="Wrap" TextAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel x:Name="GroupsHost" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Large view -->
+        <Grid x:Name="Lightbox" Visibility="Collapsed" Panel.ZIndex="5">
+            <Border Background="#E60B0B10" MouseLeftButtonDown="OnLightboxBackdrop" />
+            <Grid Margin="36,24,36,24">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Border Grid.Row="0" CornerRadius="14" ClipToBounds="True" Background="#FF101016"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Image x:Name="LightboxImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                </Border>
+                <Button Grid.Row="0" x:Name="PrevBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
+                        Click="OnPrev" AutomationProperties.Name="Previous snapshot">
+                    <ui:SymbolIcon Symbol="ChevronLeft24" FontSize="24" Foreground="White" />
+                </Button>
+                <Button Grid.Row="0" x:Name="NextBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"
+                        Click="OnNext" AutomationProperties.Name="Next snapshot">
+                    <ui:SymbolIcon Symbol="ChevronRight24" FontSize="24" Foreground="White" />
+                </Button>
+                <Button Grid.Row="0" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44"
+                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0"
+                        Click="OnCloseLightbox" AutomationProperties.Name="Close">
+                    <ui:SymbolIcon Symbol="Dismiss24" FontSize="20" Foreground="White" />
+                </Button>
+
+                <StackPanel Grid.Row="1" Margin="4,16,4,0">
+                    <TextBlock x:Name="LbTitle" Style="{StaticResource Lumina.Text.Section}" Foreground="White" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LbMeta" Style="{StaticResource Lumina.Text.Muted}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LbDialogue" Style="{StaticResource Lumina.Text.Label}" Foreground="White"
+                               Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+                    <TextBlock x:Name="LbMissing" Style="{StaticResource Lumina.Text.Muted}" Margin="0,8,0,0"
+                               TextWrapping="Wrap" Visibility="Collapsed" />
+                    <WrapPanel Margin="0,14,0,0">
+                        <Button x:Name="LbPlay" Style="{StaticResource Lumina.Btn.Primary}" Margin="0,0,10,8" Click="OnPlayFromHere">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Play24" Filled="True" FontSize="17" Margin="0,0,8,0" />
+                                <TextBlock Text="Play from here" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LbLocate" Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
+                                Content="Locate file" Click="OnLocate" Visibility="Collapsed" />
+                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
+                                Content="Copy image" Click="OnCopy" />
+                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
+                                Content="Show in folder" Click="OnReveal" />
+                        <Button x:Name="LbFavorite" Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8" Click="OnFavorite">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon x:Name="LbFavoriteIcon" Symbol="Star24" FontSize="17" Margin="0,0,8,0" />
+                                <TextBlock x:Name="LbFavoriteText" Text="Favorite" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
+                                Content="Delete" Click="OnDelete" />
+                    </WrapPanel>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

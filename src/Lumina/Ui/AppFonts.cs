@@ -6,17 +6,19 @@ namespace Lumina.Ui;
 /// <summary>
 /// The app's typeface (Inter) is compiled into the program as a resource. The player's on-screen controller is drawn by
 /// libmpv, which can only read fonts from a folder, so the files are written once to a folder of the app's own.
+/// Fonts the user adds for subtitles live in the same folder, so one sub-fonts-dir reaches both;
+/// it sits under the app data folder and follows portable mode like everything else.
 /// </summary>
 public static class AppFonts
 {
-    static readonly string[] Files = { "Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "Inter-ExtraBold.ttf" };
+    public static readonly string[] Files = { "Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "Inter-ExtraBold.ttf" };
 
     public static string Folder
     {
         get
         {
             var root = Environment.GetEnvironmentVariable("LUMINA_FONTS");
-            return string.IsNullOrEmpty(root) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumina", "fonts") : root;
+            return string.IsNullOrEmpty(root) ? Path.Combine(Lumina.Windows.AppPaths.Data, "fonts") : root;
         }
     }
 

@@ -362,6 +362,7 @@ public class KeyboardNavTests : IDisposable
                 Press(win, Key.Right); // Resume
                 Press(win, Key.Right); // Unwatched
                 Press(win, Key.Right); // Playlists
+                Press(win, Key.Right); // Snapshots
                 Press(win, Key.Right); // Search
                 Press(win, Key.Right); // More
                 Assert.Equal("MenuBtn", (Keyboard.FocusedElement as FrameworkElement)?.Name);
@@ -1079,8 +1080,8 @@ public class KeyboardNavTests : IDisposable
             Assert.Equal(0.0, searchInputWrap.Opacity, 0.05);
             Assert.Equal(Visibility.Collapsed, keyPadHost.Visibility);
 
-            // Walking right along top bar (7 nav pills: Home..Discover) reaches SearchBox (still collapsed) and continues smoothly to MenuBtn
-            for (int i = 0; i < 7; i++) Press(win, Key.Right);
+            // Walking right along top bar (8 nav pills: Library..Snapshots) reaches SearchBox (still collapsed) and continues smoothly to MenuBtn
+            for (int i = 0; i < 8; i++) Press(win, Key.Right);
             Assert.Same(searchBox, Keyboard.FocusedElement);
             Assert.Equal(38.0, searchField.Width, 0.5);
 

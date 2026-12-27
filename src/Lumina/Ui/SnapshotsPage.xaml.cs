@@ -1,0 +1,628 @@
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Lumina.Library;
+using Lumina.Snapshots;
+using Lumina.Ui;
+
+namespace Lumina;
+
+/// <summary>
+/// The Snapshots section: every saved moment in justified cinematic rows, searchable by title and dialogue,
+/// with a large view whose main action goes back to the scene. Capture and playback stay in MainWindow;
+/// this page owns the gallery itself and asks through events.
+/// </summary>
+public partial class SnapshotsPage : UserControl
+{
+    public event Action<Db.Snapshot>? PlayRequested;
+    public event Action<string>? Notify;
+
+    /// <summary>True for a moment that must stay hidden (its source is in a locked folder).</summary>
+    public Func<Db.Snapshot, bool>? IsHidden { get; set; }
+
+    const int BatchSize = 120;
+    const double TargetRowHeight = 190;
+    const double Gap = 10;
+
+    List<Db.Snapshot> _all = new();          // recorded moments whose picture is on disk
+    List<Db.Snapshot> _flat = new();         // what is shown, in display order (the lightbox walks this)
+    readonly Dictionary<long, Border> _tiles = new();
+    int _shownCount = BatchSize;
+    int _reloadSeq;
+    bool _quietSearch;
+    bool _folderMissing;
+    double _renderedWidth;
+    Db.Snapshot? _lightboxMoment;
+    readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
+
+    public SnapshotsPage()
+    {
+        InitializeComponent();
+        _resizeTimer.Tick += (_, _) => { _resizeTimer.Stop(); if (Math.Abs(GroupsHost.ActualWidth - _renderedWidth) > 40) Render(); };
+        SizeChanged += (_, _) => { _resizeTimer.Stop(); _resizeTimer.Start(); };
+        Scroller.ScrollChanged += (_, e) =>
+        {
+            if (_shownCount < _flat.Count && e.VerticalOffset > Scroller.ScrollableHeight - 700)
+            {
+                _shownCount += BatchSize;
+                Render(keepScroll: true);
+            }
+        };
+        PreviewKeyDown += OnPageKey;
+    }
+
+    // ---------- loading ----------
+
+    /// <summary>Opens the gallery, optionally filtered to one title (the details page shelf and the player menu land here).</summary>
+    public void Open(string? titleFilter = null)
+    {
+        if (titleFilter != null)
+        {
+            _quietSearch = true;
+            SearchBox.Text = titleFilter;
+            _quietSearch = false;
+            SearchHint.Visibility = Visibility.Collapsed;
+        }
+        _shownCount = BatchSize;
+        _ = ReloadAsync();
+    }
+
+    public void Refresh() => _ = ReloadAsync();
+
+    async Task ReloadAsync()
+    {
+        var seq = ++_reloadSeq;
+        var folder = SnapshotCaptureSettings.FromSettings().Folder;
+        var (visible, folderMissing) = await Task.Run(() =>
+        {
+            bool missing = !Directory.Exists(folder);
+            // Recursive: flat snapshots and per-title subfolders both belong in the gallery.
+            var folderImages = missing
+                ? new List<(string, long)>()
+                : SnapshotGalleryLogic.ScanFolderImages(folder);
+            var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
+            foreach (var (path, created) in imports)
+            {
+                var size = SnapshotImageInfo.SizeOf(path);
+                Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+            }
+            if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
+            return (vis, missing);
+        });
+        if (seq != _reloadSeq) return;
+        _all = visible;
+        _folderMissing = folderMissing;
+        Render();
+    }
+
+    // ---------- rendering ----------
+
+    SnapshotSort CurrentSort => SortBox.SelectedIndex switch { 1 => SnapshotSort.Oldest, 2 => SnapshotSort.Title, _ => SnapshotSort.Newest };
+
+    void Render(bool keepScroll = false)
+    {
+        double scroll = Scroller.VerticalOffset;
+        var shown = SnapshotGalleryLogic.Filter(_all, SearchBox.Text, ChipFavorites.IsChecked == true, IsHidden);
+        CountLine.Text = SnapshotGalleryLogic.CountLine(
+            SnapshotGalleryLogic.Filter(_all, null, false, IsHidden));
+
+        List<(string? Heading, List<Db.Snapshot> Moments)> groups;
+        if (GroupByTitle.IsChecked == true)
+            groups = SnapshotGalleryLogic.GroupByTitle(shown).Select(g => ((string?)g.Title, g.Moments)).ToList();
+        else
+            groups = new() { (null, SnapshotGalleryLogic.Sort(shown, CurrentSort)) };
+        _flat = groups.SelectMany(g => g.Moments).ToList();
+
+        GroupsHost.Children.Clear();
+        _tiles.Clear();
+        _renderedWidth = GroupsHost.ActualWidth;
+        double avail = _renderedWidth > 200 ? _renderedWidth : 1100;
+
+        int budget = _shownCount;
+        foreach (var (heading, moments) in groups)
+        {
+            if (budget <= 0) break;
+            var take = moments.Take(budget).ToList();
+            budget -= take.Count;
+            if (heading != null)
+                GroupsHost.Children.Add(new TextBlock
+                {
+                    Text = heading,
+                    Style = (Style)FindResource("Lumina.Text.Section"),
+                    Margin = new Thickness(0, GroupsHost.Children.Count == 0 ? 0 : 26, 0, 12),
+                });
+            foreach (var row in JustifiedRows(take, avail))
+            {
+                var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Gap) };
+                foreach (var (moment, w, h) in row)
+                {
+                    var tile = CreateTile(moment, w, h,
+                        onOpen: () => ShowLightbox(moment),
+                        onPlay: () => PlayRequested?.Invoke(moment),
+                        onFavorite: () => ToggleFavorite(moment),
+                        onDelete: () => DeleteMoment(moment));
+                    tile.Margin = new Thickness(0, 0, Gap, 0);
+                    _tiles[moment.Id] = tile;
+                    panel.Children.Add(tile);
+                }
+                GroupsHost.Children.Add(panel);
+            }
+        }
+
+        UpdateEmptyState(shown.Count);
+        if (keepScroll) Scroller.ScrollToVerticalOffset(scroll);
+    }
+
+    /// <summary>Rows at each picture's real aspect ratio, scaled so every full row fills the width exactly.</summary>
+    static IEnumerable<List<(Db.Snapshot Moment, double W, double H)>> JustifiedRows(List<Db.Snapshot> moments, double avail)
+    {
+        var row = new List<Db.Snapshot>();
+        double aspectSum = 0;
+        foreach (var m in moments)
+        {
+            row.Add(m);
+            aspectSum += Math.Clamp(m.Aspect, 0.5, 3.2);
+            double height = (avail - Gap * row.Count) / aspectSum;
+            if (height <= TargetRowHeight)
+            {
+                yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
+                row = new List<Db.Snapshot>();
+                aspectSum = 0;
+            }
+        }
+        if (row.Count > 0)
+        {
+            double height = Math.Min(TargetRowHeight, (avail - Gap * row.Count) / Math.Max(aspectSum, 0.1));
+            yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
+        }
+    }
+
+    void UpdateEmptyState(int shownCount)
+    {
+        bool empty = shownCount == 0;
+        EmptyBox.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        GroupsHost.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        if (!empty) return;
+        if (_all.Count == 0 && _folderMissing)
+        {
+            EmptyTitle.Text = "The snapshot folder is missing";
+            EmptyBody.Text = "Nova Media could not find or open the folder snapshots are saved to. Check Settings, Snapshots, or take a snapshot and it will be created again.";
+        }
+        else if (_all.Count == 0)
+        {
+            EmptyTitle.Text = "No snapshots yet";
+            EmptyBody.Text = "While a video plays, press S or the camera button in the player controls. The moment lands here with its title, scene time and dialogue, and one click takes you back to it.";
+        }
+        else if (ChipFavorites.IsChecked == true && SearchBox.Text.Trim().Length == 0)
+        {
+            EmptyTitle.Text = "No favorites yet";
+            EmptyBody.Text = "Star a snapshot and it will wait for you here.";
+        }
+        else
+        {
+            EmptyTitle.Text = "Nothing matches";
+            EmptyBody.Text = "No snapshot title or dialogue line matches that search.";
+        }
+    }
+
+    // ---------- tiles ----------
+
+    /// <summary>One moment as a tile. Shared with the details page shelf.</summary>
+    public static Border CreateTile(Db.Snapshot moment, double width, double height,
+        Action onOpen, Action onPlay, Action onFavorite, Action? onDelete = null)
+    {
+        var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
+        _ = LoadThumbAsync(image, moment.ImagePath, 640);
+
+        var overlay = new Border
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Padding = new Thickness(12, 26, 12, 10),
+            Opacity = 0,
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Colors.Transparent, 0),
+                    new(Color.FromArgb(0xD9, 0, 0, 0), 1),
+                }, new Point(0, 0), new Point(0, 1)),
+        };
+        var overlayText = new StackPanel();
+        overlayText.Children.Add(new TextBlock
+        {
+            Text = moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath),
+            Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 14,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        var sub = string.Join("  ·  ", new[] { moment.Sub, moment.PositionSec is { } p ? MediaItem.Clock(p) : "" }
+            .Where(s => s.Length > 0));
+        if (sub.Length > 0)
+            overlayText.Children.Add(new TextBlock { Text = sub, Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12 });
+        if (!string.IsNullOrWhiteSpace(moment.Dialogue))
+            overlayText.Children.Add(new TextBlock
+            {
+                Text = moment.Dialogue.Trim(), Foreground = Brushes.White, FontSize = 12.5,
+                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 36,
+                FlowDirection = TextDirection.For(moment.Dialogue),
+            });
+        overlay.Child = overlayText;
+
+        var grid = new Grid();
+        grid.Children.Add(image);
+        grid.Children.Add(overlay);
+
+        if (moment.PositionSec is { } pos)
+        {
+            var chip = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 8, 8, 0), Padding = new Thickness(7, 2, 7, 3),
+                CornerRadius = new CornerRadius(999), Background = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)),
+                IsHitTestVisible = false,
+                Child = new TextBlock { Text = MediaItem.Clock(pos), Foreground = Brushes.White, FontSize = 11 },
+            };
+            grid.Children.Add(chip);
+        }
+
+        var play = new Button
+        {
+            Width = 46, Height = 46, Opacity = 0,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Hand, Focusable = false,
+            Style = TryStyle("Lumina.Btn.Glass"),
+            Content = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20, Foreground = Brushes.White },
+        };
+        System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
+        play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
+        play.Click += (_, e) => { e.Handled = true; onPlay(); };
+        grid.Children.Add(play);
+
+        var star = new Button
+        {
+            Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = false,
+            Style = TryStyle("Lumina.Btn.Glass"),
+            Content = new Wpf.Ui.Controls.SymbolIcon
+            {
+                Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = moment.Favorite, FontSize = 17,
+                Foreground = moment.Favorite ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White,
+            },
+        };
+        System.Windows.Automation.AutomationProperties.SetName(star, moment.Favorite ? "Remove from favorites" : "Add to favorites");
+        star.Click += (_, e) => { e.Handled = true; onFavorite(); };
+        grid.Children.Add(star);
+
+        var tile = new Border
+        {
+            Width = width, Height = height, CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(Color.FromRgb(0x16, 0x16, 0x1E)),
+            BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent,
+            Child = grid, Focusable = true, Cursor = Cursors.Hand, Tag = moment,
+        };
+        void Clip() => tile.Clip = new RectangleGeometry(new Rect(0, 0, tile.Width, tile.Height), 14, 14);
+        Clip();
+        tile.SizeChanged += (_, _) => Clip();
+        System.Windows.Automation.AutomationProperties.SetName(tile,
+            (moment.Title ?? "Snapshot") + (moment.PositionSec is { } pp ? " at " + MediaItem.Clock(pp) : ""));
+
+        void Reveal(bool on)
+        {
+            overlay.Opacity = on ? 1 : 0;
+            play.Opacity = on ? 1 : 0;
+            if (!moment.Favorite) star.Opacity = on ? 1 : 0;
+            image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
+        }
+        tile.MouseEnter += (_, _) => Reveal(true);
+        tile.MouseLeave += (_, _) => { if (!tile.IsKeyboardFocused) Reveal(false); };
+        tile.GotKeyboardFocus += (_, _) =>
+        {
+            Reveal(true);
+            tile.BorderBrush = (Brush?)Application.Current.TryFindResource("Lumina.Brush.Accent") ?? Brushes.White;
+        };
+        tile.LostKeyboardFocus += (_, _) => { Reveal(false); tile.BorderBrush = Brushes.Transparent; };
+        tile.MouseLeftButtonUp += (_, e) =>
+        {
+            // The play and star buttons sit on the tile; their clicks are theirs, not an open.
+            for (var d = e.OriginalSource as DependencyObject; d != null && d != tile; d = VisualTreeHelper.GetParent(d))
+                if (d is Button) return;
+            onOpen();
+        };
+        tile.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) { e.Handled = true; onOpen(); }
+            else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
+        };
+        return tile;
+    }
+
+    static Style? TryStyle(string key) => Application.Current.TryFindResource(key) as Style;
+
+    static async Task LoadThumbAsync(Image image, string path, int maxWidth)
+    {
+        var loaded = await Task.Run(() =>
+            Conv.SharedImage.Convert(path, typeof(ImageSource), maxWidth, CultureInfo.InvariantCulture) as ImageSource);
+        if (loaded != null) image.Source = loaded;
+    }
+
+    public bool FocusFirstTile()
+    {
+        var first = _flat.FirstOrDefault(m => _tiles.ContainsKey(m.Id));
+        return first != null && _tiles[first.Id].Focus();
+    }
+
+    // ---------- toolbar ----------
+
+    void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_quietSearch) return;
+        _shownCount = BatchSize;
+        Render();
+    }
+
+    void OnFilterChanged(object sender, RoutedEventArgs e) { _shownCount = BatchSize; Render(); }
+    void OnSortChanged(object sender, SelectionChangedEventArgs e) { if (IsLoaded) Render(); }
+
+    void OnOpenFolder(object sender, RoutedEventArgs e)
+    {
+        var folder = SnapshotCaptureSettings.FromSettings().Folder;
+        try
+        {
+            Directory.CreateDirectory(folder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Notify?.Invoke("The snapshot folder could not be opened: " + folder);
+        }
+    }
+
+    // ---------- actions ----------
+
+    void ReplaceLocal(Db.Snapshot updated)
+    {
+        _all = _all.Select(m => m.Id == updated.Id ? updated : m).ToList();
+        if (_lightboxMoment?.Id == updated.Id) _lightboxMoment = updated;
+    }
+
+    void ToggleFavorite(Db.Snapshot moment)
+    {
+        var updated = moment with { Favorite = !moment.Favorite };
+        Db.SetSnapshotFavorite(moment.Id, updated.Favorite);
+        ReplaceLocal(updated);
+        Render(keepScroll: true);
+        if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated);
+    }
+
+    void DeleteMoment(Db.Snapshot moment)
+    {
+        var owner = Window.GetWindow(this);
+        if (!ConfirmDialog.Ask(owner, "Delete this snapshot?",
+                $"\"{Path.GetFileName(moment.ImagePath)}\" will be moved to the Recycle Bin.", "Delete"))
+            return;
+        if (!RecycleFile(moment.ImagePath))
+        {
+            Notify?.Invoke("The snapshot file could not be deleted.");
+            return;
+        }
+        Db.DeleteSnapshot(moment.Id);
+        _all.RemoveAll(m => m.Id == moment.Id);
+        bool wasLightbox = Lightbox.Visibility == Visibility.Visible && _lightboxMoment?.Id == moment.Id;
+        int index = _flat.FindIndex(m => m.Id == moment.Id);
+        Render(keepScroll: true);
+        if (wasLightbox)
+        {
+            if (_flat.Count == 0) CloseLightbox();
+            else ShowLightbox(_flat[Math.Clamp(index, 0, _flat.Count - 1)]);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ShFileOp
+    {
+        public IntPtr Hwnd; public uint Func; public string From; public string? To;
+        public ushort Flags; public bool AnyAborted; public IntPtr NameMappings; public string? ProgressTitle;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHFileOperation(ref ShFileOp op);
+
+    /// <summary>To the Recycle Bin, never a silent permanent delete. Falls back to a plain delete only if the shell refuses.</summary>
+    static bool RecycleFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return true;
+            var op = new ShFileOp
+            {
+                Func = 3, // FO_DELETE
+                From = path + "\0\0",
+                Flags = 0x40 | 0x10 | 0x400, // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI
+            };
+            if (SHFileOperation(ref op) == 0 && !File.Exists(path)) return true;
+            File.Delete(path);
+            return !File.Exists(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // ---------- lightbox ----------
+
+    void ShowLightbox(Db.Snapshot moment)
+    {
+        _lightboxMoment = moment;
+        Lightbox.Visibility = Visibility.Visible;
+        FillLightbox(moment);
+        LbPlay.Focus();
+    }
+
+    void FillLightbox(Db.Snapshot moment)
+    {
+        _lightboxMoment = moment;
+        LightboxImage.Source = null;
+        _ = LoadThumbAsync(LightboxImage, moment.ImagePath, 2560);
+        LbTitle.Text = moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath);
+        var taken = DateTimeOffset.FromUnixTimeSeconds(moment.CreatedAt).LocalDateTime;
+        var meta = new[]
+        {
+            moment.Sub,
+            moment.PositionSec is { } p ? "Scene " + MediaItem.Clock(p) : "",
+            taken.ToString("d MMM yyyy, HH:mm", CultureInfo.CurrentCulture),
+            Path.GetFileName(moment.ImagePath),
+        }.Where(s => s.Length > 0);
+        LbMeta.Text = string.Join("  ·  ", meta);
+        bool hasDialogue = !string.IsNullOrWhiteSpace(moment.Dialogue);
+        LbDialogue.Visibility = hasDialogue ? Visibility.Visible : Visibility.Collapsed;
+        if (hasDialogue)
+        {
+            LbDialogue.Text = moment.Dialogue!.Trim();
+            LbDialogue.FlowDirection = TextDirection.For(moment.Dialogue);
+        }
+        bool sourceGone = moment.CanReturn && !File.Exists(moment.SourcePath);
+        LbPlay.Visibility = moment.CanReturn && !sourceGone ? Visibility.Visible : Visibility.Collapsed;
+        LbLocate.Visibility = sourceGone ? Visibility.Visible : Visibility.Collapsed;
+        LbMissing.Visibility = !moment.CanReturn || sourceGone ? Visibility.Visible : Visibility.Collapsed;
+        LbMissing.Text = sourceGone
+            ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
+            : "This picture was already in the snapshot folder, so its scene is unknown and there is nowhere to go back to.";
+        LbFavoriteIcon.Filled = moment.Favorite;
+        LbFavoriteText.Text = moment.Favorite ? "Favorited" : "Favorite";
+        int i = _flat.FindIndex(m => m.Id == moment.Id);
+        PrevBtn.Visibility = i > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NextBtn.Visibility = i >= 0 && i < _flat.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void CloseLightbox()
+    {
+        Lightbox.Visibility = Visibility.Collapsed;
+        if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)) tile.Focus();
+        _lightboxMoment = null;
+    }
+
+    void StepLightbox(int dir)
+    {
+        if (_lightboxMoment is not { } m) return;
+        int i = _flat.FindIndex(x => x.Id == m.Id) + dir;
+        if (i >= 0 && i < _flat.Count) FillLightbox(_flat[i]);
+    }
+
+    void OnLightboxBackdrop(object sender, MouseButtonEventArgs e) => CloseLightbox();
+    void OnCloseLightbox(object sender, RoutedEventArgs e) => CloseLightbox();
+    void OnPrev(object sender, RoutedEventArgs e) => StepLightbox(-1);
+    void OnNext(object sender, RoutedEventArgs e) => StepLightbox(1);
+
+    void OnPlayFromHere(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is not { } m) return;
+        CloseLightbox();
+        PlayRequested?.Invoke(m);
+    }
+
+    void OnCopy(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is not { } m) return;
+        try
+        {
+            if (Conv.SharedImage.Convert(m.ImagePath, typeof(ImageSource), 0, CultureInfo.InvariantCulture) is BitmapSource bmp)
+            {
+                Clipboard.SetImage(bmp);
+                Notify?.Invoke("Snapshot copied.");
+            }
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            Notify?.Invoke("The snapshot could not be copied.");
+        }
+    }
+
+    void OnReveal(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is { } m) Lumina.Windows.Explorer.Reveal(m.ImagePath);
+    }
+
+    void OnFavorite(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is { } m) ToggleFavorite(m);
+    }
+
+    void OnDelete(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is { } m) DeleteMoment(m);
+    }
+
+    void OnLocate(object sender, RoutedEventArgs e)
+    {
+        if (_lightboxMoment is not { } m) return;
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Locate the video this snapshot came from",
+            Filter = "Video|*.mkv;*.mp4;*.m4v;*.mov;*.avi;*.ts;*.m2ts;*.mts;*.webm;*.wmv;*.iso;*.flv|All files|*.*",
+        };
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+        Db.RelinkSnapshot(m.Id, dlg.FileName);
+        var updated = m with { SourcePath = dlg.FileName };
+        ReplaceLocal(updated);
+        Render(keepScroll: true);
+        FillLightbox(updated);
+    }
+
+    // ---------- keyboard ----------
+
+    void OnPageKey(object sender, KeyEventArgs e)
+    {
+        if (Lightbox.Visibility == Visibility.Visible)
+        {
+            switch (e.Key)
+            {
+                case Key.Escape: CloseLightbox(); e.Handled = true; break;
+                case Key.Left: StepLightbox(-1); e.Handled = true; break;
+                case Key.Right: StepLightbox(1); e.Handled = true; break;
+                case Key.Delete: if (_lightboxMoment is { } m) DeleteMoment(m); e.Handled = true; break;
+            }
+            return;
+        }
+        if (Keyboard.FocusedElement == SearchBox) return;
+        if (Keyboard.FocusedElement is not Border { Tag: Db.Snapshot current }) return;
+        int i = _flat.FindIndex(m => m.Id == current.Id);
+        if (i < 0) return;
+        int target = e.Key switch
+        {
+            Key.Left => i - 1,
+            Key.Right => i + 1,
+            Key.Up => NearestInRow(i, -1),
+            Key.Down => NearestInRow(i, 1),
+            _ => -1,
+        };
+        if (target >= 0 && target < _flat.Count && _tiles.TryGetValue(_flat[target].Id, out var tile))
+        {
+            tile.Focus();
+            tile.BringIntoView();
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>The tile nearest in x on the row above or below, by where tiles actually landed.</summary>
+    int NearestInRow(int index, int dir)
+    {
+        if (!_tiles.TryGetValue(_flat[index].Id, out var from)) return -1;
+        var fromPos = from.TranslatePoint(new Point(from.Width / 2, from.Height / 2), GroupsHost);
+        int best = -1;
+        double bestScore = double.MaxValue;
+        for (int i = 0; i < _flat.Count; i++)
+        {
+            if (i == index || !_tiles.TryGetValue(_flat[i].Id, out var tile)) continue;
+            var pos = tile.TranslatePoint(new Point(tile.Width / 2, tile.Height / 2), GroupsHost);
+            double dy = (pos.Y - fromPos.Y) * dir;
+            if (dy < 20) continue;
+            double score = dy * 4 + Math.Abs(pos.X - fromPos.X);
+            if (score < bestScore) { bestScore = score; best = i; }
+        }
+        return best;
+    }
+}

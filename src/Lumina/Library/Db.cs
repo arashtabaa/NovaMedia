@@ -238,6 +238,17 @@ public static class Db
           SELECT kind, tmdb_id, imdb_id, COALESCE(detail_at, strftime('%s', 'now'))
           FROM meta WHERE imdb_id IS NOT NULL AND imdb_id != '';
         """,
+        // v16: snapshots, saved moments: the picture plus where it came from, so the gallery can go back to the scene.
+        // A row with no source_path is an imported picture whose origin is unknown; it shows but cannot play.
+        """
+        CREATE TABLE snapshots(
+          id INTEGER PRIMARY KEY, image_path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          source_path TEXT, title TEXT, kind TEXT, year INTEGER, season INTEGER, episode INTEGER,
+          position_sec REAL, duration_sec REAL, dialogue TEXT,
+          created_at INTEGER NOT NULL, width INTEGER, height INTEGER, favorite INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX snapshots_source ON snapshots(source_path);
+        CREATE INDEX snapshots_created ON snapshots(created_at);
+        """,
     };
 
     public static List<SkipMark> Marks(string scope)
@@ -899,6 +910,95 @@ public static class Db
     {
         using var c = Open();
         Cmd(c, "DELETE FROM bookmarks WHERE path=@p", ("@p", path)).ExecuteNonQuery();
+    }
+
+    // ---------- snapshots (schema v16) ----------
+
+    /// <summary>
+    /// One saved moment. SourcePath/PositionSec are null for a picture imported from the snapshot folder whose
+    /// origin is unknown: it belongs in the gallery, but there is no scene to go back to.
+    /// </summary>
+    public record Snapshot(long Id, string ImagePath, string? SourcePath, string? Title, string? Kind,
+        int? Year, int? Season, int? Episode, double? PositionSec, double? DurationSec, string? Dialogue,
+        long CreatedAt, int? Width, int? Height, bool Favorite)
+    {
+        /// <summary>True when the moment knows its file and time, so Play from here can work.</summary>
+        public bool CanReturn => SourcePath is { Length: > 0 } && PositionSec is not null;
+
+        /// <summary>"S02E04", the year, or nothing: the quiet second line under the title.</summary>
+        public string Sub => Season is { } s && Episode is { } e ? $"S{s:00}E{e:00}" : Year?.ToString() ?? "";
+
+        public double Aspect => Width is > 0 && Height is > 0 ? (double)Width.Value / Height.Value : 16.0 / 9.0;
+    }
+
+    const string SnapshotCols = "id,image_path,source_path,title,kind,year,season,episode,position_sec,duration_sec,dialogue,created_at,width,height,favorite";
+
+    static Snapshot ReadSnapshot(Microsoft.Data.Sqlite.SqliteDataReader r) => new(
+        r.GetInt64(0), r.GetString(1),
+        r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4),
+        r.IsDBNull(5) ? null : r.GetInt32(5), r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetInt32(7),
+        r.IsDBNull(8) ? null : r.GetDouble(8), r.IsDBNull(9) ? null : r.GetDouble(9), r.IsDBNull(10) ? null : r.GetString(10),
+        r.GetInt64(11), r.IsDBNull(12) ? null : r.GetInt32(12), r.IsDBNull(13) ? null : r.GetInt32(13), r.GetInt64(14) != 0);
+
+    /// <summary>Every recorded moment, newest first. The gallery filters out pictures that are no longer on disk.</summary>
+    public static List<Snapshot> Snapshots()
+    {
+        using var c = Open();
+        using var r = Cmd(c, $"SELECT {SnapshotCols} FROM snapshots ORDER BY created_at DESC, id DESC").ExecuteReader();
+        var l = new List<Snapshot>();
+        while (r.Read()) l.Add(ReadSnapshot(r));
+        return l;
+    }
+
+    /// <summary>The moments taken from any of these source files (a title's versions or a show's episodes), newest first.</summary>
+    public static List<Snapshot> SnapshotsForSources(IReadOnlyCollection<string> sourcePaths)
+    {
+        if (sourcePaths.Count == 0) return new List<Snapshot>();
+        using var c = Open();
+        var names = sourcePaths.Select((_, i) => "@p" + i).ToArray();
+        using var r = Cmd(c, $"SELECT {SnapshotCols} FROM snapshots WHERE source_path IN ({string.Join(",", names)}) ORDER BY created_at DESC, id DESC",
+            sourcePaths.Select((p, i) => (names[i], (object?)p)).ToArray()).ExecuteReader();
+        var l = new List<Snapshot>();
+        while (r.Read()) l.Add(ReadSnapshot(r));
+        return l;
+    }
+
+    /// <summary>Records a moment. Re-recording the same image path refreshes its facts and keeps its favorite mark.</summary>
+    public static long AddSnapshot(string imagePath, string? sourcePath, string? title, string? kind,
+        int? year, int? season, int? episode, double? positionSec, double? durationSec, string? dialogue,
+        long createdAt, int? width, int? height)
+    {
+        using var c = Open();
+        Cmd(c, """
+            INSERT INTO snapshots(image_path,source_path,title,kind,year,season,episode,position_sec,duration_sec,dialogue,created_at,width,height)
+            VALUES(@i,@s,@t,@k,@y,@se,@ep,@pos,@dur,@d,@c,@w,@h)
+            ON CONFLICT(image_path) DO UPDATE SET source_path=excluded.source_path, title=excluded.title, kind=excluded.kind,
+              year=excluded.year, season=excluded.season, episode=excluded.episode, position_sec=excluded.position_sec,
+              duration_sec=excluded.duration_sec, dialogue=excluded.dialogue, width=excluded.width, height=excluded.height
+            """,
+            ("@i", imagePath), ("@s", sourcePath), ("@t", title), ("@k", kind), ("@y", year), ("@se", season),
+            ("@ep", episode), ("@pos", positionSec), ("@dur", durationSec), ("@d", dialogue), ("@c", createdAt),
+            ("@w", width), ("@h", height)).ExecuteNonQuery();
+        return Convert.ToInt64(Cmd(c, "SELECT id FROM snapshots WHERE image_path=@i", ("@i", imagePath)).ExecuteScalar());
+    }
+
+    public static void SetSnapshotFavorite(long id, bool on)
+    {
+        using var c = Open();
+        Cmd(c, "UPDATE snapshots SET favorite=@f WHERE id=@i", ("@f", on ? 1 : 0), ("@i", id)).ExecuteNonQuery();
+    }
+
+    /// <summary>Points a moment at a source file again after the film moved. Title facts stay as recorded.</summary>
+    public static void RelinkSnapshot(long id, string sourcePath)
+    {
+        using var c = Open();
+        Cmd(c, "UPDATE snapshots SET source_path=@s WHERE id=@i", ("@s", sourcePath), ("@i", id)).ExecuteNonQuery();
+    }
+
+    public static void DeleteSnapshot(long id)
+    {
+        using var c = Open();
+        Cmd(c, "DELETE FROM snapshots WHERE id=@i", ("@i", id)).ExecuteNonQuery();
     }
 
     public static bool IsFavourite(string kind, long id)

@@ -50,6 +50,8 @@ The bar has three parts:
 - **Middle**: the seek bar with elapsed and total time. Click or hold and drag to scrub; scroll the wheel over it to step. With **Seek-bar preview** on, a thumbnail shows the picture at the pointer.
 - **Right**: volume (click the speaker to mute, drag the slider), subtitles, audio, speed, queue, settings, snapshot and fullscreen.
 
+**Snapshots.** Press `s` or the camera button and the moment is saved with a meaningful name (title, episode, date and scene time) in a folder per title and recorded with its dialogue line. The **Snapshots** section in the top bar shows every moment in cinematic rows; search by title or dialogue, star favorites, group by title, and use **Play from here** to jump back to the exact scene. Right-clicking the camera button offers the gallery. Pictures already in the snapshot folder are imported too, though their scene is unknown. Format, quality and naming live in **Settings, Snapshots**, with the size and quality trade-off of PNG, JPEG and WebP explained there.
+
 The **settings panel** (gear) has four tabs:
 
 - *Playback*: speed, A-B loop, jump to time, sleep timer, recording, miniplayer, media information, bookmarks, and the seek-bar preview switch.
@@ -68,6 +70,8 @@ Controller styles (**Settings, Interface**): **Modern** (default), VLC (a flat b
 ### Subtitles
 
 Pick an embedded or sidecar track from the panel, or press `v` to cycle. **Find subtitles** (`Ctrl+B`) searches OpenSubtitles and shows a **list** of matches for you to choose from. If one is out of sync or for another release, search again and pick a different one. The one you pick is remembered for that video.
+
+How they look lives in **Settings, Subtitles, Appearance**, with a live preview over a sample scene. **Choose...** next to Font opens every font installed on the PC, each shown in itself with a Persian and an English line; fonts that can set Persian on their own are marked **Persian**, and the **Persian capable** switch shows only those. **Add font file** copies a .ttf, .otf or .ttc font into Nova Media itself, so it works even when it is not installed in Windows; added fonts appear under **Added fonts** and can be removed there. A **background box** with its own opacity and colour sits behind each line when bright scenes make text hard to read. Changes reach a playing video at once. These apply to plain subtitles such as SRT; styled ASS subtitles keep the look their author gave them.
 
 ### Speed
 
