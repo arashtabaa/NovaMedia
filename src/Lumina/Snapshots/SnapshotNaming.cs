@@ -10,6 +10,10 @@ public sealed record SnapshotMomentInfo(
     string? Title, int? Year, int? Season, int? Episode,
     double PositionSec, string? Dialogue, string? SourcePath, DateTime TakenAt);
 
+/// <summary>What a Nova Media snapshot file name itself still knows, read back on import.</summary>
+public sealed record ParsedSnapshotName(
+    string Title, int? Year, int? Season, int? Episode, double? PositionSec, DateOnly? TakenDate);
+
 /// <summary>
 /// Snapshot file names. The default reads like the moment itself,
 /// "Dune Part Two (2024) - 2026-12-27 - 1h24m10s.jpg" or "Severance - S02E04 - 2026-12-27 - 0h41m02s.jpg",
@@ -208,6 +212,168 @@ public static class SnapshotNaming
             var candidate = Path.Combine(folder, stem + suffix + extension);
             if (!exists(candidate)) return candidate;
         }
+    }
+
+    /// <summary>
+    /// Reads back a name this app wrote, so a picture whose record lives in another copy of the
+    /// database still lands in the gallery as its moment, not as an anonymous import:
+    /// "Harry Potter - S01E01 - 2026-12-27 - 0h14m11s", "Dune Part Two (2024) - 01-24-10",
+    /// the title-date and file-time styles, and a collision suffix " (2)" all parse.
+    /// A name with no scene time only parses when it carries an episode tag or a year, so an
+    /// arbitrary photo dropped in the folder is never claimed as a moment. mpv-shot names,
+    /// numbered names and anything else return false. The source file is not in the name,
+    /// so a parsed import still cannot Play from here.
+    /// </summary>
+    public static bool TryParseName(string? fileName, out ParsedSnapshotName parsed)
+    {
+        parsed = null!;
+        var stem = Path.GetFileNameWithoutExtension(fileName ?? "").Trim();
+        if (stem.Length == 0) return false;
+        // A collision suffix from UniquePath is not part of the moment.
+        stem = Regex.Replace(stem, @"\s*\(\d+\)$", "").TrimEnd();
+        if (stem.Length == 0 || Regex.IsMatch(stem, @"^mpv-shot\d+$", RegexOptions.IgnoreCase)
+            || Regex.IsMatch(stem, @"^Snapshot \d+$", RegexOptions.IgnoreCase))
+            return false;
+
+        string head = stem;
+        double? position = null;
+        DateOnly? taken = null;
+        bool confident = false;
+
+        // Suffixes, longest first: date plus scene time in every format SceneTime writes,
+        // then the title-date style's capture timestamp, then a bare scene time.
+        (string Pattern, Func<Match, (double? Pos, DateOnly? Date)> Read)[] suffixes =
+        {
+            (@"^(?<head>.+?) - (?<date>\d{4}-\d{2}-\d{2}) - (?<t>\d+h\d{2}m\d{2}s|\d+m\d{2}s)$",
+                m => (Letters(m.Groups["t"].Value), Date(m.Groups["date"].Value))),
+            (@"^(?<head>.+?) - (?<date>\d{4}-\d{2}-\d{2}) (?<t>\d{2}-\d{2}-\d{2})$",
+                m => (Dash(m.Groups["t"].Value), Date(m.Groups["date"].Value))),
+            (@"^(?<head>.+?) - (?<date>\d{4}-\d{2}-\d{2}) \d{2}-\d{2}-\d{2}$",
+                m => (null, Date(m.Groups["date"].Value))), // title-date style: capture time, no scene
+            (@"^(?<head>.+?) - (?<t>\d+h\d{2}m\d{2}s|\d+m\d{2}s)$",
+                m => (Letters(m.Groups["t"].Value), null)),
+            (@"^(?<head>.+?) - (?<t>\d{2}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{2})$",
+                m => (Dash(m.Groups["t"].Value), null)),
+        };
+        foreach (var (pattern, read) in suffixes)
+        {
+            var m = Regex.Match(stem, pattern);
+            if (!m.Success) continue;
+            var (pos, date) = read(m);
+            if (pos is null && date is null) continue; // an impossible date is not our name
+            head = m.Groups["head"].Value.Trim();
+            position = pos;
+            taken = date;
+            confident = true;
+            break;
+        }
+
+        // The head is TitlePart's output: "Title - S02E04", "Title - S02", "Title - E04",
+        // "Title (2024)", or a bare title when a scene suffix already vouched for the name.
+        string title = head;
+        int? year = null, season = null, episode = null;
+        var ep = Regex.Match(head, @"^(?<title>.+?) - S(?<s>\d{1,3})E(?<e>\d{1,3})$", RegexOptions.IgnoreCase);
+        var seasonOnly = Regex.Match(head, @"^(?<title>.+?) - S(?<s>\d{1,3})$", RegexOptions.IgnoreCase);
+        var episodeOnly = Regex.Match(head, @"^(?<title>.+?) - E(?<e>\d{1,3})$", RegexOptions.IgnoreCase);
+        var withYear = Regex.Match(head, @"^(?<title>.+?) \((?<y>(?:19|20)\d{2})\)$");
+        if (ep.Success)
+        {
+            title = ep.Groups["title"].Value;
+            season = int.Parse(ep.Groups["s"].Value, CultureInfo.InvariantCulture);
+            episode = int.Parse(ep.Groups["e"].Value, CultureInfo.InvariantCulture);
+            confident = true;
+        }
+        else if (seasonOnly.Success)
+        {
+            title = seasonOnly.Groups["title"].Value;
+            season = int.Parse(seasonOnly.Groups["s"].Value, CultureInfo.InvariantCulture);
+            confident = true;
+        }
+        else if (episodeOnly.Success)
+        {
+            title = episodeOnly.Groups["title"].Value;
+            episode = int.Parse(episodeOnly.Groups["e"].Value, CultureInfo.InvariantCulture);
+            confident = true;
+        }
+        else if (withYear.Success)
+        {
+            title = withYear.Groups["title"].Value;
+            year = int.Parse(withYear.Groups["y"].Value, CultureInfo.InvariantCulture);
+            confident = true;
+        }
+        title = title.Trim();
+        if (!confident || title.Length == 0
+            || title.Equals("Snapshot", StringComparison.OrdinalIgnoreCase))
+            return false;
+        parsed = new ParsedSnapshotName(title, year, season, episode, position, taken);
+        return true;
+
+        static double? Letters(string t)
+        {
+            var m = Regex.Match(t, @"^(?:(\d+)h)?(\d+)m(\d{2})s$");
+            if (!m.Success) return null;
+            int h = m.Groups[1].Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+            int min = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            int sec = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+            return sec < 60 && (h == 0 || min < 60) ? h * 3600 + min * 60 + sec : null;
+        }
+        static double? Dash(string t)
+        {
+            var p = t.Split('-', '.');
+            if (p.Length != 3) return null;
+            int h = int.Parse(p[0], CultureInfo.InvariantCulture);
+            int min = int.Parse(p[1], CultureInfo.InvariantCulture);
+            int sec = int.Parse(p[2], CultureInfo.InvariantCulture);
+            return min < 60 && sec < 60 ? h * 3600 + min * 60 + sec : null;
+        }
+        static DateOnly? Date(string d) =>
+            DateOnly.TryParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var v)
+                ? v : null;
+    }
+
+    /// <summary>
+    /// The Settings warning for a naming choice whose file names do not describe themselves,
+    /// or null when they do. Decided by round trip: build the name for a sample episode and a
+    /// sample film exactly as capture would, read it back with <see cref="TryParseName"/>, and
+    /// name whatever did not survive. The recommended Title and scene time needs no warning.
+    /// Snapshots taken here are recorded either way; the name alone matters when another copy
+    /// of the app imports the folder, or the record is gone.
+    /// </summary>
+    public static string? NamingWarning(string style, string? template, string timeFormat)
+    {
+        var taken = new DateTime(2026, 12, 27, 16, 39, 5);
+        var episode = new SnapshotMomentInfo("Severance", 2022, 2, 4, 2462, null,
+            @"C:\Shows\Severance.S02E04.mkv", taken);
+        var movie = new SnapshotMomentInfo("Dune Part Two", 2024, null, null, 5050, null,
+            @"C:\Films\Dune.Part.Two.2024.mkv", taken);
+        var missing = new List<string>();
+        void Check(SnapshotMomentInfo info, bool isEpisode)
+        {
+            var name = BuildBaseName(style, template, info, 7, timeFormat);
+            if (!TryParseName(name, out var p))
+            {
+                if (!missing.Contains("the title")) missing.Add("the title");
+                if (isEpisode && !missing.Contains("the season and episode")) missing.Add("the season and episode");
+                if (!missing.Contains("the scene time")) missing.Add("the scene time");
+                return;
+            }
+            if (!string.Equals(p.Title, info.Title, StringComparison.OrdinalIgnoreCase)
+                && !missing.Contains("the title"))
+                missing.Add("the title");
+            if (isEpisode && (p.Season != info.Season || p.Episode != info.Episode)
+                && !missing.Contains("the season and episode"))
+                missing.Add("the season and episode");
+            if (p.PositionSec is null && !missing.Contains("the scene time"))
+                missing.Add("the scene time");
+        }
+        Check(episode, true);
+        Check(movie, false);
+        if (missing.Count == 0) return null;
+        return $"Warning: with this naming, a snapshot file name does not carry {string.Join(", ", missing)}. "
+            + "Snapshots taken here are still recorded with everything, but if another copy of Nova Media "
+            + "imports this folder, or the record is lost, the picture may not be recognized, grouped under "
+            + "its title, or returned to its scene with Play from here. Choose Title and scene time to keep "
+            + "names self-describing, or keep this knowingly.";
     }
 
     /// <summary>Next Snapshot NNNN number: one past the highest already there, so deletions

@@ -963,6 +963,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         DiscoverDetailsPage.TrailerCancelRequested += CloseTrailer;
         DiscoverDetailsPage.HeaderFocusRequested += () => FocusHeader();
         SnapshotsPage.IsHidden = m => m.SourcePath is { } sp && IsLockedPath(sp);
+        SnapshotsPage.IsLockedPath = IsLockedPath;
         SnapshotsPage.PlayRequested += PlayFromSnapshot;
         SnapshotsPage.Notify += text => ShowGlobalToast(text, 3500);
         SnapshotsPage.Changed += FillHomeSnapshots;   // gallery delete/favorite reaches the Home row
@@ -3044,6 +3045,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         List<Db.Snapshot> moments;
         try
         {
+            // Same library matching as the gallery, so a moment read back from its name
+            // gets Play from here on Home too, without opening the gallery first.
+            foreach (var (id, source) in SnapshotGalleryLogic.LibraryAttachments(
+                         Db.Snapshots(), Db.List(), m => IsLockedPath(m.Path)))
+                Db.AttachSnapshotSource(id, source);
             moments = Db.Snapshots()
                 .Where(m => File.Exists(m.ImagePath) && !IsLockedPath(m.SourcePath ?? ""))
                 .Take(12).ToList();
@@ -4338,6 +4344,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-dual-swap": SaveDualPairFromActual(m, path); ApplySubBidiAsync(m); break;
                         case "lumina-dual-state": OnDualState(m, path); break;
                         case "lumina-sub-add-second": AddExternalSecondSubtitle(m, path); break;
+                        case "lumina-subs-second": _ = PickSubs(m, path, item, asSecond: true); break;
                         case "lumina-tracks-changed": if (!_dualSatisfied) ApplyDualSubtitles(m, path); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
@@ -4496,14 +4503,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _ = FindSubtitlesFor(items, $"Everything in {row.Path}");
     }
 
-    /// <summary>Lists every match for the playing video and uses the one the user picks. It is remembered for this video.</summary>
-    async Task PickSubs(Mpv m, string path, MediaItem? item)
+    /// <summary>
+    /// Lists every match for the playing video and uses the one the user picks. As the main
+    /// subtitle it is remembered for this video; as the second track the downloaded file goes
+    /// into the secondary slot only, the primary is untouched, and the dual pair memory is
+    /// what brings it back next time.
+    /// </summary>
+    async Task PickSubs(Mpv m, string path, MediaItem? item, bool asSecond = false)
     {
         if (_subsBusy) return;
         _subsBusy = true;
         var sourceName = SubtitleSource.ActiveName;
         try
         {
+            if (!SubtitleSource.HasActiveKey) { m.ShowText(SubtitleSource.MissingKeyMessage, 4500); return; }
             m.ShowText($"Searching {sourceName}", 15000);
             var p = item != null ? new Parsed(item.Kind, item.Title, item.Year, item.Season, item.Episode) : NameParser.Parse(Path.GetFileNameWithoutExtension(path));
             var hits = await SubtitleSource.SearchCandidatesAsync(path, p.Title, p.Year, p.Season, p.Episode);
@@ -4511,12 +4524,25 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             m.ShowText("", 1);
             if (hits.Count == 0) { m.ShowText($"No subtitles found on {sourceName}", 3500); return; }
             var labels = hits.Take(40).Select(h => h.Label).ToList();
-            var pick = ConfirmDialog.Choose(this, "Choose subtitles", "Best matches first. If one is out of sync or for another release, search again and pick a different one. Your pick is remembered for this video.", labels, "Use these");
+            var pick = ConfirmDialog.Choose(this,
+                asSecond ? "Choose second subtitle" : "Choose subtitles",
+                asSecond
+                    ? "Best matches first. The pick becomes the second track above your main subtitle, which stays as it is. It is remembered for this video."
+                    : "Best matches first. If one is out of sync or for another release, search again and pick a different one. Your pick is remembered for this video.",
+                labels, asSecond ? "Use as second" : "Use these");
             if (pick < 0 || _mpv != m) return;
-            var file = await SubtitleSource.ChooseCandidateAsync(path, hits[pick], p.Episode);
+            var file = await SubtitleSource.ChooseCandidateAsync(path, hits[pick], p.Episode, asSecond);
             if (_mpv != m) return;
-            m.SubAdd(file);
-            m.ShowText("Subtitles: " + labels[pick], 4500);
+            if (asSecond)
+            {
+                if (AddFileAsSecond(m, path, file))
+                    m.ShowText("Second subtitle: " + labels[pick], 4500);
+            }
+            else
+            {
+                m.SubAdd(file);
+                m.ShowText("Subtitles: " + labels[pick], 4500);
+            }
         }
         catch (OpenSubtitles.SubsException e) { if (_mpv == m) m.ShowText(e.Message, 4500); }
         catch (System.Net.Http.HttpRequestException) { if (_mpv == m) m.ShowText($"{sourceName} unreachable", 4000); }
@@ -4680,46 +4706,56 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             CheckFileExists = true,
         };
         if (dlg.ShowDialog(this) != true || !File.Exists(dlg.FileName)) return;
+        if (AddFileAsSecond(m, path, dlg.FileName))
+            ShowGlobalToast("Second subtitle added: " + Path.GetFileName(dlg.FileName), 3000);
+    }
+
+    /// <summary>
+    /// Puts one subtitle file (picked from disk or downloaded online) into the secondary slot:
+    /// sub-add with auto never replaces a selected primary, the track carrying the file is
+    /// routed by <see cref="DualSubtitles.RouteFileToSecond"/>, and the pair is remembered.
+    /// </summary>
+    bool AddFileAsSecond(Mpv m, string path, string file)
+    {
         try
         {
             int? primary = TrackId(m, "sid");
-            var existing = ReadSubTracks(m).FirstOrDefault(t =>
-                string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
-            if (existing == null)
+            var (route, trackId) = DualSubtitles.RouteFileToSecond(ReadSubTracks(m), primary, file);
+            if (route == DualSubtitles.SecondRoute.NotLoaded)
             {
-                m.SubAddAuto(dlg.FileName);
-                for (int i = 0; i < 20 && existing == null; i++)
+                m.SubAddAuto(file);
+                for (int i = 0; i < 20 && route == DualSubtitles.SecondRoute.NotLoaded; i++)
                 {
                     System.Threading.Thread.Sleep(50);
-                    existing = ReadSubTracks(m).FirstOrDefault(t =>
-                        string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
+                    (route, trackId) = DualSubtitles.RouteFileToSecond(ReadSubTracks(m), primary, file);
                 }
             }
-            if (existing == null)
+            if (route == DualSubtitles.SecondRoute.NotLoaded || trackId is null)
             {
                 ShowGlobalToast("That subtitle file could not be added.", 3500);
-                return;
+                return false;
             }
-            if (existing.Id == primary)
+            if (route == DualSubtitles.SecondRoute.AlreadyPrimary)
             {
                 ShowGlobalToast("That file is already the main subtitle.", 3500);
-                return;
+                return false;
             }
             _dualSuppressSaveUntil = DateTime.UtcNow.AddMilliseconds(600);
-            m.Set("secondary-sid", existing.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            m.Set("secondary-sid", trackId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             m.Set("secondary-sub-visibility", "yes");
             if (TrackId(m, "sid") != primary && primary is { } p)
                 m.Set("sid", p.ToString(System.Globalization.CultureInfo.InvariantCulture));
             AppSettings.Set("subtitles.dual", "true");
             DualSubtitleStore.SavePair(path, CurrentDualPair(m));
-            _dualSatisfied = TrackId(m, "secondary-sid") == existing.Id;
+            _dualSatisfied = TrackId(m, "secondary-sid") == trackId;
             ApplySubBidiAsync(m);
-            ShowGlobalToast("Second subtitle added: " + Path.GetFileName(dlg.FileName), 3000);
+            return true;
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException)
         {
             Lumina.Diagnostics.Log.Error("Could not add the second subtitle file", e);
             ShowGlobalToast("That subtitle file could not be added.", 3500);
+            return false;
         }
     }
 

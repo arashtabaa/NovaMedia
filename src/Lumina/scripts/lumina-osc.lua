@@ -394,6 +394,8 @@ local function menu_items(name)
         end
         items[#items + 1] = { label = "Add external file as second...", dim = true, reopen = "cc",
             run = function() mp.commandv("script-message", "lumina-sub-add-second") end }
+        items[#items + 1] = { label = "Find second subtitle online...", dim = true,
+            run = function() mp.commandv("script-message", "lumina-subs-second") end }
         if sid and sec then
             items[#items + 1] = { label = "Swap main and second", dim = true, reopen = "cc", run = swap_dual }
         end
@@ -1303,6 +1305,7 @@ local function panel_rows(tab)
                 function() mp.commandv("script-message", "lumina-sub-add-second") end)
         end
         btn("Add external file as second", msg("lumina-sub-add-second"))
+        btn("Find second subtitle online", msg("lumina-subs-second"))
         if sid and sec then
             btn("Swap main and second", swap_dual)
         end

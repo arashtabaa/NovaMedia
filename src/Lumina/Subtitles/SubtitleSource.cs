@@ -36,11 +36,18 @@ public static class SubtitleSource
         return osHits.Select(h => new SubtitleChoice(OpenSubtitles.Describe(h), h, null)).ToList();
     }
 
-    public static async Task<string> ChooseCandidateAsync(string videoPath, SubtitleChoice choice, int? episode)
+    /// <summary>
+    /// Downloads the chosen candidate. For the second track the file is neither remembered as
+    /// this video's main subtitle nor copied beside the video over the main sidecar; the dual
+    /// pair memory is what brings it back, in the secondary slot.
+    /// </summary>
+    public static async Task<string> ChooseCandidateAsync(string videoPath, SubtitleChoice choice, int? episode,
+        bool asSecond = false)
     {
         var path = choice.SsHit != null
-            ? await Subsource.ChooseAsync(videoPath, choice.SsHit, episode)
-            : await OpenSubtitles.ChooseAsync(videoPath, choice.OsHit!);
+            ? await Subsource.ChooseAsync(videoPath, choice.SsHit, episode, remember: !asSecond)
+            : await OpenSubtitles.ChooseAsync(videoPath, choice.OsHit!, remember: !asSecond);
+        if (asSecond) return path;
         var lang = choice.SsHit?.Language ?? choice.OsHit?.Language;
         return SaveBesideVideo(videoPath, path, lang);
     }

@@ -114,6 +114,27 @@ public class DualSubtitleTests
     }
 
     [Fact]
+    public void DownloadedFileRoutesToSecondNeverPrimary()
+    {
+        // A file downloaded online for the second track joins as its own external track;
+        // routing picks that track for the secondary slot and leaves the primary alone.
+        var tracks = Tracks.Append(
+            new SubTrackChoice(4, "en", null, @"C:\Cache\subs\downloaded.en.srt")).ToArray();
+        var (route, id) = DualSubtitles.RouteFileToSecond(tracks, primaryId: 1, @"C:\Cache\subs\downloaded.en.srt");
+        Assert.Equal(DualSubtitles.SecondRoute.Ready, route);
+        Assert.Equal(4, id);
+
+        // The file that already is the main subtitle is refused, not duplicated into second.
+        var (route2, _) = DualSubtitles.RouteFileToSecond(tracks, primaryId: 3, @"C:\Films\Movie.en.srt");
+        Assert.Equal(DualSubtitles.SecondRoute.AlreadyPrimary, route2);
+
+        // Not loaded yet: the caller adds it and routes again.
+        var (route3, id3) = DualSubtitles.RouteFileToSecond(Tracks, primaryId: 1, @"C:\Cache\subs\downloaded.en.srt");
+        Assert.Equal(DualSubtitles.SecondRoute.NotLoaded, route3);
+        Assert.Null(id3);
+    }
+
+    [Fact]
     public void ChoiceAndPairRoundTripThroughJson()
     {
         var choice = new SubTrackChoice(3, "en", "English SDH", @"C:\Films\Movie.en.srt");

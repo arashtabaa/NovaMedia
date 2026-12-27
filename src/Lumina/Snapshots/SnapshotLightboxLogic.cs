@@ -69,14 +69,22 @@ public static class SnapshotLightboxLogic
         return Math.Min(Math.Max(photoWidth, Math.Min(520, availableWidth)), availableWidth);
     }
 
-    /// <summary>The honest note when Play from here cannot work, or null when it can. A stream
-    /// moment knows its scene but has no file to return to; an import knows neither.</summary>
-    public static string? OverlayNote(bool canReturn, bool sourceGone, bool isStream = false) =>
+    /// <summary>The honest note when Play from here cannot work, or null when it can. A moment
+    /// that knows its scene but has no file (a stream, or a name read back on import) says so;
+    /// an anonymous import knows neither.</summary>
+    public static string? OverlayNote(bool canReturn, bool sourceGone, bool isStream = false,
+        SnapshotGalleryLogic.LibraryMatchStatus? match = null) =>
         sourceGone
             ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
             : canReturn
                 ? null
-                : isStream
-                    ? "This moment came from a stream, so there is no file to go back to. Its scene time and dialogue are recorded above."
-                    : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
+                : match == SnapshotGalleryLogic.LibraryMatchStatus.Ambiguous
+                    ? "This moment knows its title, episode and scene from its file name, but more than one file in your library matches, so Nova Media did not guess which one it came from. Play from here stays off rather than opening the wrong file."
+                    : match == SnapshotGalleryLogic.LibraryMatchStatus.NoMatch
+                        ? "This moment knows its title, episode and scene from its file name, but no matching file is in your library yet. Add it to the library and Play from here will work by itself."
+                        : match == SnapshotGalleryLogic.LibraryMatchStatus.Locked
+                            ? "This moment matches a file in a locked folder. Unlock that folder and Play from here will work."
+                            : isStream
+                                ? "This moment knows its scene, shown above, but the file it came from is not recorded, so there is nowhere to go back to. Snapshots taken here record their file and get Play from here."
+                                : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
 }

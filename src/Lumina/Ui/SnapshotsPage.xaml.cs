@@ -32,6 +32,9 @@ public partial class SnapshotsPage : UserControl
     /// <summary>True for a moment that must stay hidden (its source is in a locked folder).</summary>
     public Func<Db.Snapshot, bool>? IsHidden { get; set; }
 
+    /// <summary>True for a library path inside a locked folder: never attached by matching.</summary>
+    public Func<string, bool>? IsLockedPath { get; set; }
+
     const int BatchSize = 120;
     const double TargetRowHeight = 190;
     const double Gap = 10;
@@ -129,13 +132,33 @@ public partial class SnapshotsPage : UserControl
                 var folderImages = missing
                     ? new List<(string, long)>()
                     : SnapshotGalleryLogic.ScanFolderImages(folder);
-                var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
+                var (imports, vis, upgrades) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
                 foreach (var (path, created) in imports)
                 {
                     var size = SnapshotImageInfo.SizeOf(path);
-                    Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+                    // A name this app wrote still knows its moment (title, episode, scene time),
+                    // even when the record lives in another copy of the database. The source
+                    // file is not in the name, so there is still no Play from here. Insert-only:
+                    // a capture that recorded the same path first keeps its real facts.
+                    SnapshotNaming.TryParseName(path, out var parsed);
+                    Db.AddImportedSnapshot(path, parsed?.Title,
+                        parsed?.Season != null || parsed?.Episode != null ? "show" : parsed != null ? "movie" : null,
+                        parsed?.Year, parsed?.Season, parsed?.Episode, parsed?.PositionSec,
+                        created, size?.Width, size?.Height);
                 }
-                if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
+                foreach (var (id, parsed) in upgrades)
+                    Db.UpgradeImportedSnapshot(id, parsed.Title,
+                        parsed.Season != null || parsed.Episode != null ? "show" : "movie",
+                        parsed.Year, parsed.Season, parsed.Episode, parsed.PositionSec);
+                // A moment that knows its title, episode and scene but not its file gets the
+                // file back when exactly one library item matches. Ambiguous or locked matches
+                // attach nothing. This runs on every load, so a title added to the library
+                // later completes its moments by itself.
+                var attachments = SnapshotGalleryLogic.LibraryAttachments(
+                    Db.Snapshots(), Db.List(), m => IsLockedPath?.Invoke(m.Path) == true);
+                foreach (var (id, source) in attachments) Db.AttachSnapshotSource(id, source);
+                if (imports.Count > 0 || upgrades.Count > 0 || attachments.Count > 0)
+                    vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
                 return (vis, missing);
             });
             if (seq != _reloadSeq) return;
@@ -672,9 +695,22 @@ public partial class SnapshotsPage : UserControl
         bool sourceGone = moment.CanReturn && !File.Exists(moment.SourcePath);
         LbPlay.Visibility = moment.CanReturn && !sourceGone ? Visibility.Visible : Visibility.Collapsed;
         LbLocate.Visibility = sourceGone ? Visibility.Visible : Visibility.Collapsed;
-        // A recorded scene with no source file came from a stream; no scene at all is an import.
-        bool isStream = !moment.CanReturn && moment.PositionSec != null && !string.IsNullOrWhiteSpace(moment.Title);
-        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone, isStream);
+        // A known scene with no source file: say why matching did not attach one (ambiguous,
+        // not in the library, locked), instead of a generic unknown. No scene is an import.
+        bool knowsScene = !moment.CanReturn && moment.PositionSec != null && !string.IsNullOrWhiteSpace(moment.Title);
+        SnapshotGalleryLogic.LibraryMatchStatus? match = null;
+        if (knowsScene)
+        {
+            try
+            {
+                match = SnapshotGalleryLogic.MatchLibrary(
+                    new ParsedSnapshotName(moment.Title!.Trim(), moment.Year, moment.Season,
+                        moment.Episode, moment.PositionSec, null),
+                    Db.List(), m => IsLockedPath?.Invoke(m.Path) == true).Status;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException) { }
+        }
+        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone, knowsScene, match);
         LbMissing.Visibility = note != null ? Visibility.Visible : Visibility.Collapsed;
         LbMissing.Text = note ?? "";
         LbFavorite.Header = moment.Favorite ? "Remove from favorites" : "Add to favorites";
