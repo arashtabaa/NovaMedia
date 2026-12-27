@@ -97,6 +97,10 @@ public static class Catalog
         // ---------------- Interface ----------------
         Button("interface.home", "interface", "Home", "Customise Home", "edit-home",
             "Choose which rows Home shows and in what order."),
+        Choice("interface.bannerHeight", "interface", "Home", "Hero banner height", "compact",
+            Ch("compact|Compact", "full|Full screen"),
+            "Compact keeps the first poster row visible below the banner. Full screen fills the entire screen height with the banner.",
+            segmented: true),
         Text("interface.homeSize", "interface", "Home", "Home poster size (%)", "100",
             "Percentage scale for poster rows on Home (50 to 200, default 100).", "100"),
         Text("interface.homeGenreSize", "interface", "Home", "Genres & collections tile size (%)", "100",

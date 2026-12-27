@@ -396,7 +396,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void FitBillboard()
     {
         if (Billboard.Visibility != Visibility.Visible || ActualHeight <= 0 || ActualWidth <= 0) return;
-        Billboard.Height = Math.Max(420, ActualHeight);
+        var full = string.Equals(AppSettings.Get("interface.bannerHeight"), "full", StringComparison.OrdinalIgnoreCase);
+        Billboard.Height = full
+            ? Math.Max(420, ActualHeight)
+            : Math.Clamp(Math.Min(ActualHeight * 0.75, ActualWidth * 0.48), 420, 700);
     }
 
     void UpdateBillboardPlayback() =>
@@ -3948,6 +3951,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 }
                 break;
             case "interface.homeSize": case "interface.homeGenreSize": ApplyHomeSize(); break;
+            case "interface.bannerHeight": FitBillboard(); break;
             case "voice.enabled": case "voice.mode": case "voice.pttKey": case "voice.sensitivity": case "voice.commands": case "voice.appCommands": ApplyVoiceSettings(); break;
             case "voice.micIndex": ApplyVoiceSettings(); _micMonitor.SwitchDeviceIfRunning(SelectedMicIndex()); break;
             case "interface.librarySort": case "interface.libraryView": case "interface.gridSize": ApplyLibraryView(); if (_page == Page.Library) RenderLibrary(); break;
