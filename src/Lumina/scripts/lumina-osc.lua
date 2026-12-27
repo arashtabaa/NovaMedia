@@ -381,11 +381,19 @@ local function menu_items(name)
         -- the choice per video and turns the setting on; swapping exchanges the two slots.
         local sec = mp.get_property_native("secondary-sid")
         items[#items + 1] = { label = "Second subtitle: Off", dim = true, on = not sec, reopen = "cc", run = clear_secondary }
+        local second_candidates = 0
         for _, t in ipairs(tl) do
             if is_text_sub(t) and t.id ~= sid then
+                second_candidates = second_candidates + 1
                 items[#items + 1] = { label = "Second: " .. track_name(t), detail = track_detail(t), dim = true, on = (sec == t.id), reopen = "cc", run = function() pick_secondary(t) end }
             end
         end
+        if second_candidates == 0 then
+            items[#items + 1] = { label = "Add an external subtitle file to use as the second track", dim = true, reopen = "cc",
+                run = function() mp.commandv("script-message", "lumina-sub-add-second") end }
+        end
+        items[#items + 1] = { label = "Add external file as second...", dim = true, reopen = "cc",
+            run = function() mp.commandv("script-message", "lumina-sub-add-second") end }
         if sid and sec then
             items[#items + 1] = { label = "Swap main and second", dim = true, reopen = "cc", run = swap_dual }
         end
@@ -1283,11 +1291,18 @@ local function panel_rows(tab)
         head("Second Track")
         local sec = mp.get_property_native("secondary-sid")
         item("Off", "", not sec, clear_secondary)
+        local second_candidates = 0
         for _, t in ipairs(tl) do
             if is_text_sub(t) and t.id ~= sid then
+                second_candidates = second_candidates + 1
                 item(track_name(t), track_detail(t), sec == t.id, function() pick_secondary(t) end)
             end
         end
+        if second_candidates == 0 then
+            item("Add an external subtitle file to use as the second track", "", false,
+                function() mp.commandv("script-message", "lumina-sub-add-second") end)
+        end
+        btn("Add external file as second", msg("lumina-sub-add-second"))
         if sid and sec then
             btn("Swap main and second", swap_dual)
         end

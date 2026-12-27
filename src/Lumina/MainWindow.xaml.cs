@@ -4337,6 +4337,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-dual": SaveDualChoice(m, path, a); break;
                         case "lumina-dual-swap": SaveDualPairFromActual(m, path); ApplySubBidiAsync(m); break;
                         case "lumina-dual-state": OnDualState(m, path); break;
+                        case "lumina-sub-add-second": AddExternalSecondSubtitle(m, path); break;
                         case "lumina-tracks-changed": if (!_dualSatisfied) ApplyDualSubtitles(m, path); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
@@ -4663,6 +4664,63 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ApplySubBidiAsync(m);
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the second subtitle", e); }
+    }
+
+    /// <summary>
+    /// Add external file as second: file picker, then the file joins as the secondary track only.
+    /// sub-add with auto never replaces a selected primary; the new track is found by its file
+    /// name and put in the secondary slot, and the pair is remembered for this video.
+    /// </summary>
+    void AddExternalSecondSubtitle(Mpv m, string path)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Add external subtitle as second track",
+            Filter = "Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.smi;*.ttml;*.dfxp;*.sbv|All files|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog(this) != true || !File.Exists(dlg.FileName)) return;
+        try
+        {
+            int? primary = TrackId(m, "sid");
+            var existing = ReadSubTracks(m).FirstOrDefault(t =>
+                string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                m.SubAddAuto(dlg.FileName);
+                for (int i = 0; i < 20 && existing == null; i++)
+                {
+                    System.Threading.Thread.Sleep(50);
+                    existing = ReadSubTracks(m).FirstOrDefault(t =>
+                        string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            if (existing == null)
+            {
+                ShowGlobalToast("That subtitle file could not be added.", 3500);
+                return;
+            }
+            if (existing.Id == primary)
+            {
+                ShowGlobalToast("That file is already the main subtitle.", 3500);
+                return;
+            }
+            _dualSuppressSaveUntil = DateTime.UtcNow.AddMilliseconds(600);
+            m.Set("secondary-sid", existing.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            m.Set("secondary-sub-visibility", "yes");
+            if (TrackId(m, "sid") != primary && primary is { } p)
+                m.Set("sid", p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            AppSettings.Set("subtitles.dual", "true");
+            DualSubtitleStore.SavePair(path, CurrentDualPair(m));
+            _dualSatisfied = TrackId(m, "secondary-sid") == existing.Id;
+            ApplySubBidiAsync(m);
+            ShowGlobalToast("Second subtitle added: " + Path.GetFileName(dlg.FileName), 3000);
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            Lumina.Diagnostics.Log.Error("Could not add the second subtitle file", e);
+            ShowGlobalToast("That subtitle file could not be added.", 3500);
+        }
     }
 
     void SaveDualPairFromActual(Mpv m, string path)

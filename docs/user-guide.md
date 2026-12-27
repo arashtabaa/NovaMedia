@@ -54,7 +54,7 @@ The bar has three parts:
 
 Recent snapshots also appear as a row on Home (hide or move it in Customise Home); clicking one opens it large in the gallery. Movies, TV shows, Snapshots and Unwatched follow their Customise Home order in the top bar too, so moving the Snapshots row moves its section there; hiding the row does not hide the section.
 
-**Dual subtitles.** Turn on **Settings, Subtitles, Dual subtitles**, then pick a second track in the player's subtitle menu: Persian at the bottom and English above it, or the other way round with **Swap main and second**. The second track is remembered per video and has its own position and size in Settings. Dialogue search and snapshots keep using the main track.
+**Dual subtitles.** Turn on **Settings, Subtitles, Dual subtitles**, then pick a second track in the player's subtitle panel or menu, or use **Add external file as second** there when the file has only one track: Persian at the bottom and English above it, or the other way round with **Swap main and second**. The second track is remembered per video and has its own position and size in Settings. Dialogue search and snapshots keep using the main track.
 
 The **settings panel** (gear) has four tabs:
 

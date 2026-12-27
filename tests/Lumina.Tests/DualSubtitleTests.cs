@@ -13,6 +13,26 @@ public class DualSubtitleTests
     };
 
     [Fact]
+    public void SecondTrackListOffersEveryTextTrackExceptThePrimary()
+    {
+        var tracks = new[]
+        {
+            new SubTrackChoice(1, "fa", "ZarFilm", null, "subrip"),
+            new SubTrackChoice(2, "en", "English", null, "ass"),
+            new SubTrackChoice(3, "en", "External", @"C:\Films\Movie.en.srt", "subrip"),
+            new SubTrackChoice(4, "en", "PGS", null, "hdmv_pgs_subtitle"),
+        };
+        Assert.Equal(new[] { 2, 3 }, DualSubtitles.SecondaryCandidates(tracks, primaryId: 1).Select(t => t.Id));
+        Assert.False(DualSubtitles.NeedsExternalHint(tracks, primaryId: 1));
+        // The one-track file from the report: no candidates, so the panel shows the add hint.
+        var single = new[] { tracks[0] };
+        Assert.Empty(DualSubtitles.SecondaryCandidates(single, primaryId: 1));
+        Assert.True(DualSubtitles.NeedsExternalHint(single, primaryId: 1));
+        // No primary selected: every text track can be second.
+        Assert.Equal(new[] { 1, 2, 3 }, DualSubtitles.SecondaryCandidates(tracks, primaryId: null).Select(t => t.Id));
+    }
+
+    [Fact]
     public void RememberedExternalFileWinsOverLanguage()
     {
         var remembered = new SubTrackChoice(9, "en", null, @"c:\films\movie.en.srt");
