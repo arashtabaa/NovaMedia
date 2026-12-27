@@ -3821,10 +3821,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             // The row cannot move sideways: the wheel belongs to the page around it, which is
             // Home for the snapshots row and Details for the shelves there.
             ScrollViewer page = DetailsPage;
-            for (var d = row as DependencyObject; d != null; d = VisualTreeHelper.GetParent(d))
+            for (var ancestor = row as DependencyObject; ancestor != null; ancestor = VisualTreeHelper.GetParent(ancestor))
             {
-                if (ReferenceEquals(d, HomePage)) { page = HomePage; break; }
-                if (ReferenceEquals(d, DetailsPage)) break;
+                if (ReferenceEquals(ancestor, HomePage)) { page = HomePage; break; }
+                if (ReferenceEquals(ancestor, DetailsPage)) break;
             }
             SmoothScroll.By(page, -e.Delta);
         }
