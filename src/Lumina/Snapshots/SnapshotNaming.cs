@@ -138,8 +138,15 @@ public static class SnapshotNaming
             m => values[m.Groups[1].Value], RegexOptions.IgnoreCase);
         // Tidy what empty tokens left: "Title () - ", "Title []" and "Title -  - 01-00-00" read as mistakes.
         s = s.Replace("()", " ").Replace("[]", " ").Replace("{}", " ");
-        while (s.Contains("- -")) s = s.Replace("- -", "-");
-        while (s.Contains("  ")) s = s.Replace("  ", " ");
+        // Alternate until stable: collapsing spaces can create "- -" ("Title -  - time"
+        // from an empty season/episode token), which must then collapse too.
+        string before;
+        do
+        {
+            before = s;
+            while (s.Contains("- -")) s = s.Replace("- -", "-");
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+        } while (s != before);
         return s.Trim(' ', '-', '_', '.');
     }
 
