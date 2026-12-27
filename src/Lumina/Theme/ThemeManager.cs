@@ -15,6 +15,11 @@ public static class ThemeManager
 {
     public static bool IsLight { get; private set; }
     public static bool IsAurora { get; private set; }
+    /// <summary>The exact page background of the applied theme. Native surfaces that WPF cannot
+    /// paint over (the mpv child HWND) erase with this colour, so a transition gap is the same
+    /// colour as the page around it: no white flash, no black layer.</summary>
+    public static Color CurrentBackground { get; private set; } = Color.FromRgb(0x13, 0x15, 0x1B);
+    public static string CurrentBackgroundHex => $"#{CurrentBackground.R:X2}{CurrentBackground.G:X2}{CurrentBackground.B:X2}";
     public static event Action? ThemeChanged;
 
     /// <summary>"dark", "light", "aurora" or "system" resolved to light or not. Anything unknown means dark, the shipped look.</summary>
@@ -66,6 +71,7 @@ public static class ThemeManager
 
         // colours with transparency that fade into the page, and the scrollbar thumb, follow the page colour
         var bg = Hex(palette["bg"]);
+        CurrentBackground = bg;
         r["Lumina.Color.BgA90"] = Color.FromArgb(0xE6, bg.R, bg.G, bg.B);
         r["Lumina.Color.BgA60"] = Color.FromArgb(0x99, bg.R, bg.G, bg.B);
         r["Lumina.Color.BgA0"] = Color.FromArgb(0x00, bg.R, bg.G, bg.B);
