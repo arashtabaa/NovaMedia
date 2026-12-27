@@ -5188,7 +5188,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
         if (selected == null)
         {
-            m.ShowText("No subtitle is selected, so there is no dialogue to search", 4000);
+            m.ShowText("This video has no subtitles to search", 4000);
             return;
         }
         if (selected.ExternalFile == null && EmbeddedSubtitles.IsImageCodec(selected.Hints.Codec))
@@ -5204,11 +5204,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var externalFile = selected.ExternalFile;
         var mediaPath = selected.MediaPath;
         var hints = selected.Hints;
+        // Frame-based MicroDVD .sub files time their cues in frames; the video knows the rate.
+        double? fps = double.TryParse(m.Get("container-fps"), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var rate) && rate > 0 ? rate : null;
         List<DialogueSearch.Cue>? cues;
         try
         {
             cues = await Task.Run(() => externalFile is { } file
-                ? DialogueSearch.ParseFile(file)
+                ? DialogueSearch.ParseFile(file, fps)
                 : DialogueSearch.LoadEmbedded(mediaPath!, hints));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
@@ -5226,6 +5229,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var subtitleName = selected.ExternalFile is { } external
             ? Path.GetFileName(external)
             : selected.Hints.Title ?? selected.Hints.Lang ?? "Embedded subtitle";
+        // Nothing was selected, so say which track was searched instead of pretending otherwise.
+        if (selected.AutoPicked) subtitleName += " (auto-picked)";
         if (DialogueSearchDialog.Show(this, cues, subtitleName) is not { } cue || _mpv != m) return;
         try
         {

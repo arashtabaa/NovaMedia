@@ -33,7 +33,7 @@ public static class DialogueSearchDialog
         };
         var list = new ListBox
         {
-            MaxHeight = 320,
+            MaxHeight = 420,
             Margin = new Thickness(0, 10, 0, 0),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
@@ -69,7 +69,7 @@ public static class DialogueSearchDialog
         panel.Children.Add(historyHeader);
         panel.Children.Add(list);
 
-        var hits = new List<DialogueSearch.Cue>();
+        var hits = new List<DialogueSearch.Hit>();
         var history = LoadHistory();
         bool HistoryMode() => box.Text.Trim().Length == 0 && history.Count > 0;
         var dialog = ConfirmDialog.Form(owner, "Search dialogue", "Jump to line", panel, width: 680);
@@ -87,7 +87,7 @@ public static class DialogueSearchDialog
             list.Items.Clear();
             if (HistoryMode())
             {
-                hits = new List<DialogueSearch.Cue>();
+                hits = new List<DialogueSearch.Hit>();
                 foreach (var entry in history) list.Items.Add(HistoryRow(entry));
                 if (list.Items.Count > 0) list.SelectedIndex = 0;
                 dialog.OkBtn.IsEnabled = false;
@@ -98,17 +98,26 @@ public static class DialogueSearchDialog
             }
             historyHeader.Visibility = Visibility.Collapsed;
             System.Windows.Automation.AutomationProperties.SetName(list, "Matching lines");
-            hits = DialogueSearch.Search(cues, box.Text, ResultLimit, out bool truncated);
-            foreach (var cue in hits) list.Items.Add(Row(cue, box.Text));
+            hits = DialogueSearch.SearchHits(cues, box.Text, ResultLimit, out bool truncated);
+            bool fuzzy = false;
+            if (hits.Count == 0 && box.Text.Trim().Length > 0)
+            {
+                // Misheard or mistyped: offer the closest lines instead of a dead end.
+                hits = DialogueSearch.FuzzySearch(cues, box.Text);
+                fuzzy = hits.Count > 0;
+            }
+            foreach (var hit in hits) list.Items.Add(Row(hit, cues, box.Text));
             if (list.Items.Count > 0) list.SelectedIndex = 0;
             dialog.OkBtn.IsEnabled = hits.Count > 0;
             status.Text = box.Text.Trim().Length == 0
                 ? $"{cues.Count} lines in {subtitleName}. Enter jumps to the selected match."
                 : hits.Count == 0
                     ? "No line matches that."
-                    : truncated
-                        ? $"{ResultLimit}+ matching lines. Keep typing to narrow it down."
-                        : hits.Count == 1 ? "1 matching line." : $"{hits.Count} matching lines.";
+                    : fuzzy
+                        ? "No exact match. Closest lines:"
+                        : truncated
+                            ? $"{ResultLimit}+ matching lines. Keep typing to narrow it down."
+                            : hits.Count == 1 ? "1 matching line." : $"{hits.Count} matching lines.";
         }
 
         void UseHistoryEntry(string entry)
@@ -227,7 +236,7 @@ public static class DialogueSearchDialog
         // Only a search that actually jumps is remembered, never keystrokes or a cancel.
         history = DialogueSearchHistory.Add(history, box.Text);
         SaveHistory();
-        return hits[Math.Clamp(list.SelectedIndex, 0, hits.Count - 1)];
+        return hits[Math.Clamp(list.SelectedIndex, 0, hits.Count - 1)].Cue;
     }
 
     static List<string> LoadHistory()
@@ -237,40 +246,75 @@ public static class DialogueSearchDialog
         { return new List<string>(); }
     }
 
-    static ListBoxItem Row(DialogueSearch.Cue cue, string query)
+    // A result with its neighbours: the line before and after, muted and smaller, so the scene
+    // is recognisable before jumping. Context further than a short pause away is not context.
+    static ListBoxItem Row(DialogueSearch.Hit hit, IReadOnlyList<DialogueSearch.Cue> cues, string query)
     {
+        var cue = hit.Cue;
         var time = new TextBlock
         {
             Text = Timecode.Format(cue.Start),
             Style = (Style)Application.Current.FindResource("Lumina.Text.Caption"),
             Width = 64,
             VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
         };
+        var stack = new StackPanel();
+        if (hit.Index > 0 && cue.Start - cues[hit.Index - 1].End <= 10)
+            stack.Children.Add(ContextLine(cues[hit.Index - 1].Text));
+        stack.Children.Add(MainLine(cue, query));
+        int after = hit.Index + hit.Span;
+        if (after < cues.Count && cues[after].Start - cue.End <= 10)
+            stack.Children.Add(ContextLine(cues[after].Text));
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(stack, 1);
+        grid.Children.Add(time);
+        grid.Children.Add(stack);
+        return new ListBoxItem { Content = grid, Padding = new Thickness(8, 6, 8, 6) };
+    }
+
+    static TextBlock ContextLine(string text)
+    {
+        var trimmed = text.Length > 140 ? text[..140].TrimEnd() + "…" : text;
+        return new TextBlock
+        {
+            Text = trimmed,
+            Style = (Style)Application.Current.FindResource("Lumina.Text.Caption"),
+            TextWrapping = TextWrapping.Wrap,
+            FlowDirection = IsRtl(text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+        };
+    }
+
+    static TextBlock MainLine(DialogueSearch.Cue cue, string query)
+    {
         var text = new TextBlock
         {
             Style = (Style)Application.Current.FindResource("Lumina.Text.Muted"),
             TextWrapping = TextWrapping.Wrap,
-            FlowDirection = cue.Text.Any(c => c >= '\u0590' && c <= '\u08FF') ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+            FlowDirection = IsRtl(cue.Text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
         };
-        // The matched words in accent bold; plain text when the span cannot be pointed at.
-        if (DialogueSearch.FindMatchSpan(cue.Text, query) is { } span)
+        // The matched words in accent bold; for a fuzzy suggestion, the closest word that can be
+        // pointed at; plain text when no span can be.
+        var span = DialogueSearch.FindMatchSpan(cue.Text, query)
+            ?? query.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => DialogueSearch.FindMatchSpan(cue.Text, w))
+                .FirstOrDefault(sp => sp != null);
+        if (span is { } found)
         {
-            if (span.Start > 0) text.Inlines.Add(new Run(cue.Text[..span.Start]));
-            text.Inlines.Add(new Run(cue.Text.Substring(span.Start, span.Length))
+            if (found.Start > 0) text.Inlines.Add(new Run(cue.Text[..found.Start]));
+            text.Inlines.Add(new Run(cue.Text.Substring(found.Start, found.Length))
             {
                 FontWeight = FontWeights.Bold,
                 Foreground = (Brush)Application.Current.FindResource("Lumina.Brush.Accent"),
             });
-            int rest = span.Start + span.Length;
+            int rest = found.Start + found.Length;
             if (rest < cue.Text.Length) text.Inlines.Add(new Run(cue.Text[rest..]));
         }
         else text.Text = cue.Text;
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(text, 1);
-        grid.Children.Add(time);
-        grid.Children.Add(text);
-        return new ListBoxItem { Content = grid, Padding = new Thickness(8, 6, 8, 6) };
+        return text;
     }
+
+    static bool IsRtl(string text) => text.Any(c => c >= '\u0590' && c <= '\u08FF');
 }
