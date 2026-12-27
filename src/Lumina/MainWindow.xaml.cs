@@ -3996,6 +3996,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             case "playback.shuffle": case "playback.queueRepeat": ApplyQueueSettings(); if (_mpv is { } pm) PushQueue(pm); break;
             case "tmdbKey": case "openSubtitlesKey": case "subsourceKey": case "subtitles.source": Refresh(); break; // the missing-key banner may need to go
             case var k when Lumina.Subtitles.SubtitleAppearance.IsAppearanceKey(k): ApplySubtitleAppearanceLive(k); break;
+            case "subtitles.dual": case "subtitles.dualPosition": case "subtitles.dualSize": ApplyDualSettingsLive(key); break;
             case "traktClientId": case "traktClientSecret":
                 // Tokens belong to the Trakt app that issued them, so a different app means signing in again.
                 if (Trakt.IsConnected) { Trakt.Disconnect(); _settings?.Say("Trakt credentials changed. Connect again from the More menu."); }
@@ -4266,6 +4267,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             try
             {
                 var m = _mpv = new Mpv(host.Hwnd, AppContext.BaseDirectory, AppSettings.MpvExtra());
+                _dualSatisfied = false;
                 host.PassInputThrough();
                 // mpv quit (q / window gone) -> back to where we were. Ignore a stale instance's late shutdown.
                 m.Ended += why => { if (why == "shutdown") Dispatcher.BeginInvoke(() => { if (_mpv == m) Stop(); }); };
@@ -4279,7 +4281,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-substyle": if (a.Length > 3) SaveSubStyle(path, a[1], a[2], a[3]); break;
                         case "lumina-sub-track": ApplySubBidiAsync(m); break;
                         case "lumina-dual": SaveDualChoice(m, path, a); break;
-                        case "lumina-dual-swap": ApplySubBidiAsync(m); break;
+                        case "lumina-dual-swap": SaveDualPairFromActual(m, path); ApplySubBidiAsync(m); break;
+                        case "lumina-dual-state": OnDualState(m, path); break;
+                        case "lumina-tracks-changed": if (!_dualSatisfied) ApplyDualSubtitles(m, path); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
                         case "lumina-record": ToggleRecording(m, path, item); break;
@@ -4327,7 +4331,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 // Resume unless it was watched through or barely started.
                 var start = opts?.StartSeconds ?? (item is { Watched: false, Position: > 5 } && AppSettings.Get("playback.resume") == "always" ? item.Position : 0);
                 if (opts?.Paused == true) m.Set("pause", "yes");
-                if (opts?.SubFiles is { Count: > 0 } subs) m.FileLoaded += () => { foreach (var f in subs) { try { m.SubAdd(f); } catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { } } };
+                if (opts?.SubFiles is { Count: > 0 } subs) m.FileLoaded += () => Dispatcher.BeginInvoke(() =>
+                {
+                    foreach (var f in subs)
+                    {
+                        // A remembered second track must not hijack the main slot on its way in.
+                        try { if (IsRememberedSecondaryFile(path, f)) m.SubAddAuto(f); else m.SubAdd(f); }
+                        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+                    }
+                    if (_mpv == m) ApplyDualSubtitles(m, path);
+                });
                 if (streamAuth != null) m.Set("http-header-fields", "Authorization: " + streamAuth);
                 SendTitle(m, path, item);   // clean title first, so the controller never has to guess from the file name
                 _mpv.Load(loadUrl ?? path, start);
@@ -4523,54 +4536,188 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         });
     }
 
-    /// <summary>The player menu picked (or cleared) the second subtitle track: remember it for this video.</summary>
+    // Dual subtitles state: whether the remembered pair is fully in place for the running player
+    // (until it is, a track arriving re-applies it), and a short window in which the host's own
+    // property changes must not be read back as the user clearing the second track.
+    bool _dualSatisfied;
+    DateTime _dualSuppressSaveUntil = DateTime.MinValue;
+
+    static List<SubTrackChoice> ReadSubTracks(Mpv m)
+    {
+        var tracks = new List<SubTrackChoice>();
+        if (int.TryParse(m.Get("track-list/count"), out var n))
+            for (int i = 0; i < n; i++)
+            {
+                if (m.Get($"track-list/{i}/type") != "sub") continue;
+                if (!int.TryParse(m.Get($"track-list/{i}/id"), out var id)) continue;
+                tracks.Add(new SubTrackChoice(id, m.Get($"track-list/{i}/lang"),
+                    m.Get($"track-list/{i}/title"), m.Get($"track-list/{i}/external-filename"),
+                    m.Get($"track-list/{i}/codec")));
+            }
+        return tracks;
+    }
+
+    static int? TrackId(Mpv m, string property) =>
+        int.TryParse(m.Get(property), out var id) ? id : null;
+
+    /// <summary>The pair as mpv actually has it right now, read back rather than trusted from a message.</summary>
+    static DualPair CurrentDualPair(Mpv m)
+    {
+        var tracks = ReadSubTracks(m);
+        SubTrackChoice? Of(int? id) => id is { } i ? tracks.FirstOrDefault(t => t.Id == i) : null;
+        return new DualPair(Of(TrackId(m, "sid")), Of(TrackId(m, "secondary-sid")));
+    }
+
+    bool IsRememberedSecondaryFile(string path, string file)
+    {
+        try
+        {
+            return AppSettings.Bool("subtitles.dual")
+                && DualSubtitleStore.LoadPair(path)?.Secondary?.ExternalFile is { Length: > 0 } remembered
+                && string.Equals(remembered, file, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+    }
+
+    /// <summary>
+    /// The player menu picked (or cleared) the second subtitle track: remember the pair for this
+    /// video. The message is only a hint; what is saved is validated against mpv's actual
+    /// secondary-sid, so a rejected pick never becomes the remembered one.
+    /// </summary>
     void SaveDualChoice(Mpv m, string path, string[] a)
     {
         try
         {
+            var actual = TrackId(m, "secondary-sid");
             if (a.Length > 1 && int.TryParse(a[1], out var id))
             {
+                if (actual != id)
+                {
+                    Lumina.Diagnostics.Log.Info($"Second subtitle pick {id} was not accepted by mpv (secondary-sid is {actual?.ToString() ?? "no"}); not remembered.");
+                    if (actual == null) { ApplySubBidiAsync(m); return; }
+                }
                 AppSettings.Set("subtitles.dual", "true");
-                DualSubtitleStore.Save(path, new SubTrackChoice(id,
-                    a.Length > 2 && a[2].Length > 0 ? a[2] : null,
-                    a.Length > 3 && a[3].Length > 0 ? a[3] : null,
-                    a.Length > 4 && a[4].Length > 0 ? a[4] : null));
+                DualSubtitleStore.SavePair(path, CurrentDualPair(m));
+                _dualSatisfied = true;
             }
-            else DualSubtitleStore.Save(path, null);
+            else
+            {
+                if (actual != null) DualSubtitleStore.SavePair(path, CurrentDualPair(m));
+                else DualSubtitleStore.SavePair(path, null);
+                _dualSatisfied = true;
+            }
             ApplySubBidiAsync(m);
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the second subtitle", e); }
     }
 
+    void SaveDualPairFromActual(Mpv m, string path)
+    {
+        try
+        {
+            var pair = CurrentDualPair(m);
+            if (pair.Secondary != null)
+            {
+                AppSettings.Set("subtitles.dual", "true");
+                DualSubtitleStore.SavePair(path, pair);
+                _dualSatisfied = true;
+            }
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the subtitle pair", e); }
+    }
+
     /// <summary>
-    /// Dual subtitles on file load: off means no secondary track at all (existing users see no change);
-    /// on restores this video's remembered second track above the main one.
+    /// The controller observed sid, secondary-sid or secondary visibility change. Save the actual
+    /// pair and re-check bidi, without setting any property back (so it cannot loop). The host's
+    /// own restore is suppressed briefly, and with dual off a cleared slot must not erase the
+    /// per-video memory.
+    /// </summary>
+    void OnDualState(Mpv m, string path)
+    {
+        ApplySubBidiAsync(m);
+        if (DateTime.UtcNow < _dualSuppressSaveUntil) return;
+        try
+        {
+            var pair = CurrentDualPair(m);
+            if (pair.Secondary != null)
+            {
+                AppSettings.Set("subtitles.dual", "true");
+                DualSubtitleStore.SavePair(path, pair);
+                _dualSatisfied = true;
+            }
+            else if (AppSettings.Bool("subtitles.dual") && pair.Primary != null && _dualSatisfied)
+            {
+                // The user cleared the second track outside the menu (a key, say). Only once the
+                // pair had been in place: before that, an empty slot is the restore still pending.
+                DualSubtitleStore.SavePair(path, null);
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException) { }
+    }
+
+    /// <summary>
+    /// Dual subtitles on file load and whenever a track arrives before the pair is in place: off
+    /// means no secondary track at all; on restores this video's remembered pair (clearing the
+    /// secondary slot first, because mpv rejects sid set to the current secondary), and clears a
+    /// stale secondary when there is no remembered choice for this video.
     /// </summary>
     void ApplyDualSubtitles(Mpv m, string path)
     {
         try
         {
-            if (!AppSettings.Bool("subtitles.dual")) { m.Set("secondary-sid", "no"); return; }
-            var remembered = DualSubtitleStore.Load(path);
-            if (remembered == null) return;
-            var tracks = new List<SubTrackChoice>();
-            if (int.TryParse(m.Get("track-list/count"), out var n))
-                for (int i = 0; i < n; i++)
-                {
-                    if (m.Get($"track-list/{i}/type") != "sub") continue;
-                    if (!int.TryParse(m.Get($"track-list/{i}/id"), out var id)) continue;
-                    tracks.Add(new SubTrackChoice(id, m.Get($"track-list/{i}/lang"),
-                        m.Get($"track-list/{i}/title"), m.Get($"track-list/{i}/external-filename")));
-                }
-            int? primary = int.TryParse(m.Get("sid"), out var sid) ? sid : null;
-            if (DualSubtitles.ChooseSecondary(tracks, primary, remembered) is { } secondary)
+            _dualSuppressSaveUntil = DateTime.UtcNow.AddMilliseconds(600);
+            if (!AppSettings.Bool("subtitles.dual")) { m.Set("secondary-sid", "no"); _dualSatisfied = true; return; }
+            var pair = DualSubtitleStore.LoadPair(path);
+            if (pair?.Secondary == null)
             {
-                m.Set("secondary-sid", secondary.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                m.Set("secondary-sub-visibility", "yes");
+                m.Set("secondary-sid", "no");
+                _dualSatisfied = true;
                 ApplySubBidiAsync(m);
+                return;
             }
+            var tracks = ReadSubTracks(m);
+            int? currentPrimary = TrackId(m, "sid");
+            int? primary = pair.Primary != null
+                ? DualSubtitles.ChoosePrimary(tracks, null, pair.Primary) ?? currentPrimary
+                : currentPrimary;
+            int? secondary = DualSubtitles.ChooseSecondary(tracks, primary, pair.Secondary);
+            // Only move the main track when a primary was remembered; otherwise leave mpv's choice.
+            var steps = DualSubtitles.ApplySequence(pair.Primary != null ? primary : null, secondary);
+            foreach (var (property, value) in steps) m.Set(property, value);
+            if (secondary != null && TrackId(m, "secondary-sid") != secondary)
+            {
+                // mpv refused once (a slot race); the clear-first sequence again settles it.
+                foreach (var (property, value) in steps) m.Set(property, value);
+            }
+            _dualSatisfied = secondary != null && TrackId(m, "secondary-sid") == secondary;
+            ApplySubBidiAsync(m);
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { }
+    }
+
+    /// <summary>A dual-subtitle setting changed while a video plays: push it to the running player.</summary>
+    void ApplyDualSettingsLive(string key)
+    {
+        if (_mpv is not { } m || _playingPath.Length == 0) return;
+        var path = _playingPath;
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            switch (key)
+            {
+                case "subtitles.dualPosition":
+                    m.Set("secondary-sub-pos", AppSettings.Num(key).ToString("0", inv));
+                    break;
+                case "subtitles.dualSize":
+                    m.Set("secondary-sub-scale", (AppSettings.Num(key) / 100).ToString("0.00", inv));
+                    break;
+                case "subtitles.dual":
+                    _dualSatisfied = false;
+                    ApplyDualSubtitles(m, path);
+                    break;
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
 
     void ApplySubStyle(Mpv m, string path)
@@ -5137,7 +5284,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (path.Contains("://")) return; // no file to hash for a stream
             var hash = SubtitleSource.IsSubsource ? null : await Task.Run(() => OpenSubtitles.Hash(path));
             if (_mpv != m) return;
-            if (SubtitleSource.Cached(path, hash) is { } cached) { m.SubAdd(cached); m.ShowText("Subtitles loaded from cache", 2500); }
+            if (SubtitleSource.Cached(path, hash) is { } cached)
+            {
+                if (IsRememberedSecondaryFile(path, cached)) m.SubAddAuto(cached);
+                else m.SubAdd(cached);
+                m.ShowText("Subtitles loaded from cache", 2500);
+                ApplyDualSubtitles(m, path);
+            }
             else if (!m.HasSubtitleTrack()) m.ShowText($"No subtitles in this file. Press Ctrl+B to search {SubtitleSource.ActiveName}", 4000);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { } // file gone or player closed

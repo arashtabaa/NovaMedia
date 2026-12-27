@@ -141,7 +141,7 @@ public static partial class EmbeddedSubtitles
         ["ita"] = "it", ["por"] = "pt", ["nld"] = "nl", ["dut"] = "nl",
     };
 
-    internal static string NormalizeLang(string? lang)
+    public static string NormalizeLang(string? lang)
     {
         if (string.IsNullOrWhiteSpace(lang)) return "";
         var first = lang.Trim().Split('-', '_')[0].ToLowerInvariant();

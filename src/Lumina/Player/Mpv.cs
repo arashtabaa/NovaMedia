@@ -155,6 +155,10 @@ public sealed class Mpv : IDisposable
     /// <summary>Load an external subtitle file and switch to it.</summary>
     public void SubAdd(string path) => Command("sub-add", path, "select");
 
+    /// <summary>Load an external subtitle without selecting it, so it can become the second track
+    /// without hijacking the main one.</summary>
+    public void SubAddAuto(string path) => Command("sub-add", path, "auto");
+
     public bool HasSubtitleTrack()
     {
         if (!int.TryParse(Get("track-list/count"), out var n)) return false;
