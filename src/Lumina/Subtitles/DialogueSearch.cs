@@ -232,6 +232,9 @@ public static partial class DialogueSearch
                 {
                     if (cues[i + span - 1].Start - cues[i + span - 2].End > 10) break;
                     if (!Matches(string.Join(" ", texts.Skip(i).Take(span)))) continue;
+                    // The phrase must actually cross into this cue: if the later cues alone
+                    // already contain it, that tighter match is reported at its own start.
+                    if (Matches(string.Join(" ", texts.Skip(i + 1).Take(span - 1)))) break;
                     hit = new Cue(cues[i].Start, cues[i + span - 1].End,
                         string.Join(" ", cues.Skip(i).Take(span).Select(c => c.Text)));
                     hitSpan = span;
