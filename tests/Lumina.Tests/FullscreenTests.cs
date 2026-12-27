@@ -95,6 +95,38 @@ public class FullscreenTests
         });
     }
 
+    [Theory]
+    [InlineData(true, false, true, true)]    // windowed playback, setting on: the strip shows
+    [InlineData(true, true, true, false)]    // fullscreen: never, whatever came before
+    [InlineData(true, false, false, false)]  // setting off: no strip even windowed
+    [InlineData(false, false, true, false)]  // no video on stage: no strip
+    [InlineData(false, true, true, false)]
+    public void TitleStripOnlyForWindowedPlayback(bool stage, bool fullscreen, bool setting, bool expected) =>
+        Assert.Equal(expected, Fullscreen.TitleStripVisible(stage, fullscreen, setting));
+
+    [Fact]
+    public void ChangedFiresOnEveryEnterAndExit()
+    {
+        OnSta(() =>
+        {
+            // Layout that depends on fullscreen (the file name strip) hooks this, so no trigger path
+            // (menu, player button, Esc, miniplayer) can leave it in the previous state.
+            var w = new Window { Left = 120, Top = 90, Width = 700, Height = 450, Content = new Grid() };
+            w.Show();
+            var fs = new Fullscreen(w);
+            var seen = new List<bool>();
+            fs.Changed += () => seen.Add(fs.On);
+
+            fs.Toggle();
+            fs.Enter();    // already on: no second event
+            fs.Toggle();
+            fs.Exit();     // already off: no second event
+
+            Assert.Equal(new[] { true, false }, seen);
+            w.Close();
+        });
+    }
+
     [Fact]
     public void FromMaximizedComesBackMaximizedWithTheOldNormalSize()
     {

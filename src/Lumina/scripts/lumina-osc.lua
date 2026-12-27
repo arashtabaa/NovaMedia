@@ -1515,7 +1515,7 @@ dock_draw = function(R, w, h)
     local docked = dock_docked()
 
     L = {}
-    local playing_title = st.title or mp.get_property("media-title") or ""
+    local playing_title = st.title or ""   -- never the raw file name: the host sends the clean title
     local recent = (st.mx and st.my and in_rect(R.close, st.mx, st.my)) or paused() or eof()
     if not docked then
         scrim_top(w, 130 * d, 0.5)
@@ -1731,7 +1731,7 @@ local function draw()
     scrim_top(w, 150 * s, 0.50)
 
     -- title
-    local title = st.title or mp.get_property("media-title") or ""
+    local title = st.title or ""   -- never the raw file name: the host sends the clean title
     local tx = R.close and R.close.x + R.close.w + 24 * s or M     -- the title starts after the Close button when there is one
     text(tx, 22 * s, clip_text_basic(title, R.compact and 34 or 120), (R.compact and 20 or 30) * s, C.text, 0, 7, true, FONT_BOLD)
     if R.compact then   -- the miniplayer's queue card: what comes next
@@ -2261,6 +2261,10 @@ end)
 mp.register_script_message("lumina-title", function(t, sub)
     st.title, st.subtitle = t, sub
     dirty = true
+end)
+
+mp.register_event("start-file", function()
+    st.title, st.subtitle = nil, nil   -- a new file starts with no heading until the host sends its clean title
 end)
 
 mp.register_event("file-loaded", function()

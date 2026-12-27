@@ -884,6 +884,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         RestoreWindow();
         SourceInitialized += (_, _) => FitToScreen();
         _fs = new Fullscreen(this, centerOnExit: true);
+        _fs.Changed += UpdateTitleRow;   // every enter/exit, from menu, player button, Esc, miniplayer or trailer
         _taskbarReveal = new Lumina.Windows.TaskbarReveal(this);
         SmoothScroll.Attach(this);
         // A maximized window with its own title bar hides an auto-hiding taskbar; let hovering the screen edge bring it up anyway.
@@ -4286,6 +4287,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 if (opts?.Paused == true) m.Set("pause", "yes");
                 if (opts?.SubFiles is { Count: > 0 } subs) m.FileLoaded += () => { foreach (var f in subs) { try { m.SubAdd(f); } catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { } } };
                 if (streamAuth != null) m.Set("http-header-fields", "Authorization: " + streamAuth);
+                SendTitle(m, path, item);   // clean title first, so the controller never has to guess from the file name
                 _mpv.Load(loadUrl ?? path, start);
                 if (m.BadOptions.Count > 0) m.ShowText("Ignored bad mpv option: " + string.Join(", ", m.BadOptions), 5000);
                 if (item != null)
@@ -4560,12 +4562,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         m.ShowText("Recording started", 2500);
     }
 
-    /// <summary>Leaving the video while recording keeps what was saved.</summary>
-    void FinishRecording()
+    /// <summary>Leaving the video while recording keeps what was saved. Runs on the captured player, so it is
+    /// safe on a background thread while a new video already plays; only the toast comes back to the UI.</summary>
+    void FinishRecording(Mpv? mpv, string? running)
     {
-        if (_recordingPath is not { } running) return;
-        _recordingPath = null;
-        try { if (_mpv != null) { var size = Recorder.Stop(_mpv, running); ShowGlobalToast($"Recording saved to {running} ({MediaInfo.Size(size)})", 4500); } }
+        if (running == null || mpv == null) return;
+        try
+        {
+            var size = Recorder.Stop(mpv, running);
+            Dispatcher.BeginInvoke(() => ShowGlobalToast($"Recording saved to {running} ({MediaInfo.Size(size)})", 4500));
+        }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
 
@@ -7289,10 +7295,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     // Remember the volume the user left it at, when the setting says to.
-    void SaveVolume()
+    void SaveVolume() => SaveVolume(_mpv);
+
+    void SaveVolume(Mpv? mpv)
     {
-        if (_mpv == null || AppSettings.Get("audio.startVolume") != "remember") return;
-        try { if (_mpv.Get("volume") is { Length: > 0 } v) AppSettings.Set("audio.lastVolume", v); }
+        if (mpv == null || AppSettings.Get("audio.startVolume") != "remember") return;
+        try { if (mpv.Get("volume") is { Length: > 0 } v) AppSettings.Set("audio.lastVolume", v); }
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or IOException) { }
     }
 
@@ -7364,7 +7372,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     void UpdateTitleRow()
     {
-        bool strip = Stage.IsVisible && !_fs.On;
+        bool strip = Fullscreen.TitleStripVisible(Stage.IsVisible, _fs.On, AppSettings.Bool("interface.showFileName"));
         DragStrip.Visibility = Stage.IsVisible ? Visibility.Collapsed : Visibility.Visible;
         TitleRow.Height = new GridLength(strip ? 32 : 0);
         BarTitle.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
@@ -7421,24 +7429,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         OnDragStrip(sender, e);
     }
 
-    /// <summary>Tear down the player without touching the page the user sees.</summary>
+    /// <summary>Tear down the player without touching the page the user sees. Back must feel instant, so only
+    /// the cheap, order-sensitive work stays here: progress is saved before the page refreshes, the stage is
+    /// hidden, and the fields are detached first. The slow part, joining mpv's event pump and destroying its
+    /// handle (and finishing a recording on it), runs in the background on the captured instance, so an
+    /// immediate Resume builds a fresh player that the old teardown can never null out or dispose.</summary>
     void StopPlayback()
     {
         if (_fs.On && !AppSettings.Bool("interface.startFullscreen")) _fs.Exit(); // the library UI has to be reachable again
         Stage.Cursor = null;
-        _session?.Stop();
+        var mpv = _mpv;
+        var session = _session;
+        var recording = _recordingPath;
         _session = null;
-        SaveVolume();
+        _recordingPath = null;
+        if (ReferenceEquals(_mpv, mpv)) _mpv = null;
+        session?.Stop();          // progress and scrobble, from the last polled position
+        SaveVolume(mpv);
         StopThumbnails();
         StopMirror();
-        FinishRecording();
         LeaveMiniplayer();
-        _mpv?.Dispose();
-        _mpv = null;
         Stage.Child = null;
         Stage.Visibility = Visibility.Collapsed;
         UpdateAurora();
         BarTitle.Text = "";
+        UpdateTitleRow();
+        if (mpv != null)
+            _ = Task.Run(() =>
+            {
+                FinishRecording(mpv, recording);
+                try { mpv.Dispose(); } catch { /* the handle is going away either way */ }
+            });
     }
 
     void Stop()
