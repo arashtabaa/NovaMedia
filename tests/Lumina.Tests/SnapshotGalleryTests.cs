@@ -368,7 +368,7 @@ public class SnapshotGalleryLogicTests
         var records = new[] { M(1, "A"), M(2, "B") };
         var folder = new[] { (@"C:\Pics\1.jpg", 100L), (@"C:\Pics\new.png", 200L), (@"C:\Pics\notes.txt", 300L) };
         var (imports, visible) = SnapshotGalleryLogic.Reconcile(records, folder,
-            exists: p => p.EndsWith("1.jpg"));
+            imageExists: p => p.EndsWith("1.jpg"));
         Assert.Single(imports);
         Assert.Equal(@"C:\Pics\new.png", imports[0].Path);
         Assert.Single(visible);
