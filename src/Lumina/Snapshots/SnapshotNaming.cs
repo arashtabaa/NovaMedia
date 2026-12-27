@@ -58,23 +58,23 @@ public static class SnapshotNaming
         int h = (int)t.TotalHours;
         return format switch
         {
-            TimeDateLetters => $"{(takenAt ?? DateTime.Now):yyyy-MM-dd} - {h}h{t.Minutes:00}m{t.Seconds:00}s",
-            TimeLetters => h > 0 ? $"{h}h{t.Minutes:00}m{t.Seconds:00}s" : $"{t.Minutes}m{t.Seconds:00}s",
-            TimeDots => $"{h:00}.{t.Minutes:00}.{t.Seconds:00}",
-            TimeMinutes => $"{(int)t.TotalMinutes}m{t.Seconds:00}s",
-            TimeDate => $"{(takenAt ?? DateTime.Now):yyyy-MM-dd} {h:00}-{t.Minutes:00}-{t.Seconds:00}",
+            TimeDateLetters => FormattableString.Invariant($"{(takenAt ?? DateTime.Now):yyyy-MM-dd} - {h}h{t.Minutes:00}m{t.Seconds:00}s"),
+            TimeLetters => h > 0 ? FormattableString.Invariant($"{h}h{t.Minutes:00}m{t.Seconds:00}s") : FormattableString.Invariant($"{t.Minutes}m{t.Seconds:00}s"),
+            TimeDots => FormattableString.Invariant($"{h:00}.{t.Minutes:00}.{t.Seconds:00}"),
+            TimeMinutes => FormattableString.Invariant($"{(int)t.TotalMinutes}m{t.Seconds:00}s"),
+            TimeDate => FormattableString.Invariant($"{(takenAt ?? DateTime.Now):yyyy-MM-dd} {h:00}-{t.Minutes:00}-{t.Seconds:00}"),
             TimeNone => "",
-            _ => $"{h:00}-{t.Minutes:00}-{t.Seconds:00}",
+            _ => FormattableString.Invariant($"{h:00}-{t.Minutes:00}-{t.Seconds:00}"),
         };
     }
 
     static string TitlePart(SnapshotMomentInfo info)
     {
         var title = string.IsNullOrWhiteSpace(info.Title) ? "Snapshot" : info.Title.Trim();
-        if (info.Season is { } s && info.Episode is { } e) return $"{title} - S{s:00}E{e:00}";
-        if (info.Season is { } onlySeason) return $"{title} - S{onlySeason:00}";
-        if (info.Episode is { } onlyEpisode) return $"{title} - E{onlyEpisode:00}";
-        return info.Year is { } y ? $"{title} ({y})" : title;
+        if (info.Season is { } s && info.Episode is { } e) return FormattableString.Invariant($"{title} - S{s:00}E{e:00}");
+        if (info.Season is { } onlySeason) return FormattableString.Invariant($"{title} - S{onlySeason:00}");
+        if (info.Episode is { } onlyEpisode) return FormattableString.Invariant($"{title} - E{onlyEpisode:00}");
+        return info.Year is { } y ? FormattableString.Invariant($"{title} ({y})") : title;
     }
 
     /// <summary>The base name (no folder, no extension) for one moment under the chosen style.</summary>
@@ -87,7 +87,7 @@ public static class SnapshotNaming
             StyleFileTime => Join(
                 Path.GetFileNameWithoutExtension(info.SourcePath ?? "") is { Length: > 0 } file ? file : TitlePart(info),
                 SceneTime(info.PositionSec, timeFormat, info.TakenAt)),
-            StyleNumbered => $"Snapshot {Math.Max(1, nextNumber):0000}",
+            StyleNumbered => FormattableString.Invariant($"Snapshot {Math.Max(1, nextNumber):0000}"),
             StyleCustom => ApplyTemplate(template, info, timeFormat),
             _ => Join(TitlePart(info), SceneTime(info.PositionSec, timeFormat, info.TakenAt)),
         };
@@ -127,8 +127,8 @@ public static class SnapshotNaming
         {
             ["title"] = info.Title?.Trim() ?? "",
             ["year"] = info.Year?.ToString(CultureInfo.InvariantCulture) ?? "",
-            ["season"] = info.Season is { } se ? $"S{se:00}" : "",
-            ["episode"] = info.Episode is { } ep ? $"E{ep:00}" : "",
+            ["season"] = info.Season is { } se ? FormattableString.Invariant($"S{se:00}") : "",
+            ["episode"] = info.Episode is { } ep ? FormattableString.Invariant($"E{ep:00}") : "",
             ["time"] = SceneTime(info.PositionSec, timeFormat, info.TakenAt),
             ["date"] = info.TakenAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             ["dialogue"] = dialogue,
@@ -188,7 +188,7 @@ public static class SnapshotNaming
         if (year is { } y) name = Sanitize($"{name} ({y})");
         var folder = Path.Combine(baseFolder, name);
         if (organize == "per-title-season" && season is { } s)
-            folder = Path.Combine(folder, s == 0 ? "Specials" : $"Season {s:00}");
+            folder = Path.Combine(folder, s == 0 ? "Specials" : FormattableString.Invariant($"Season {s:00}"));
         return folder;
     }
 
@@ -206,7 +206,7 @@ public static class SnapshotNaming
         if (!exists(first)) return first;
         for (int n = 2; ; n++)
         {
-            var suffix = $" ({n})";
+            var suffix = FormattableString.Invariant($" ({n})");
             var stem = baseName.Length + suffix.Length > MaxBaseLength
                 ? Sanitize(baseName, MaxBaseLength - suffix.Length) : baseName;
             var candidate = Path.Combine(folder, stem + suffix + extension);

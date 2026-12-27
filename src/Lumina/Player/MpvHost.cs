@@ -18,8 +18,8 @@ public sealed class MpvHost : HwndHost
 
     const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPCHILDREN = 0x02000000;
 
-    delegate IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
-    static readonly WndProc BlackProc = (h, m, w, l) => DefWindowProc(h, m, w, l);
+    delegate IntPtr HostWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    static readonly HostWndProc BlackProc = (h, m, w, l) => DefWindowProc(h, m, w, l);
     static bool _classTried;
     static bool _classReady;
 
