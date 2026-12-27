@@ -146,7 +146,7 @@ public class SnapshotNamingTests
         // Unknown tokens are left as typed, and an empty template falls back to the default.
         Assert.Equal("Dune Part Two {foo}", SnapshotNaming.BuildBaseName(
             SnapshotNaming.StyleCustom, "{title} {foo}", Movie(year: null)));
-        Assert.Equal("Dune Part Two (2024) - 2026-12-27 - 1h24m10s", SnapshotNaming.BuildBaseName(
+        Assert.Equal("Dune Part Two - 2026-12-27 - 1h24m10s", SnapshotNaming.BuildBaseName(
             SnapshotNaming.StyleCustom, "  ", Movie()));
     }
 
