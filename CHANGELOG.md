@@ -4,8 +4,18 @@ All notable changes to **Nova Media** (formerly Lumina) are listed here. The for
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-27
+
 ### Added
-- **Search dialogue (Ctrl+F)**: While a video plays, search the text of the selected external subtitle (SRT, WebVTT or ASS/SSA, including legacy Windows-1256 Persian/Arabic files) and jump straight to the matching line. Matching ignores case and Persian/Arabic letter variants. The key can be rebound in Settings, Controls.
+- **Discover tab**: Browse trending, popular, and top-rated movies and TV shows with posters, details, cast, episodes, and trailers right inside Nova Media. Works with your TMDB key and automatically switches to an English catalog if no key is set or TMDB is unavailable.
+- **Search dialogue (Ctrl+F)**: Search subtitle lines while a video is playing and jump straight to the moment. Works with SRT, WebVTT, and ASS/SSA subtitles, including Persian/Arabic text.
+- **In Library badge**: Titles you already have on disk are clearly marked in Discover and open directly from your library.
+
+### Improved
+- **Home renamed to Library**: Clearer navigation with updated icons. The voice command accepts both "Show Library" and "Show Home".
+- **Full-screen banners**: The Library slider now fills the full screen height on FHD and 4K displays with lighter shading, and details pages show the full banner height.
+- **Faster Discover opening**: Preloads the first rows quietly during the startup intro so Discover opens smoothly.
+- **Keyboard & navigation polish**: Smooth row scrolling, Back button and ESC support on "ALL" pages, better focus handling, and fixed stretched title logos.
 
 ## [2.0.9] - 2026-12-26
 
