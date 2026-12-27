@@ -15,7 +15,7 @@ using Lumina.Ui;
 namespace Lumina;
 
 /// <summary>
-/// The Snapshots section: every saved moment in justified cinematic rows, searchable by title and dialogue,
+/// The Snapshots section: every saved moment as a Resume-sized card, searchable by title and dialogue,
 /// with a large view whose main action goes back to the scene. Capture and playback stay in MainWindow;
 /// this page owns the gallery itself and asks through events.
 /// </summary>
@@ -36,8 +36,6 @@ public partial class SnapshotsPage : UserControl
     public Func<string, bool>? IsLockedPath { get; set; }
 
     const int BatchSize = 120;
-    const double TargetRowHeight = 190;
-    const double Gap = 10;
 
     List<Db.Snapshot> _all = new();          // recorded moments whose picture is on disk
     List<Db.Snapshot> _flat = new();         // what is shown, in display order (the lightbox walks this)
@@ -203,7 +201,6 @@ public partial class SnapshotsPage : UserControl
         GroupsHost.Children.Clear();
         _tiles.Clear();
         _renderedWidth = GroupsHost.ActualWidth;
-        double avail = _renderedWidth > 200 ? _renderedWidth : 1100;
 
         int budget = _shownCount;
         foreach (var (heading, moments) in groups)
@@ -218,50 +215,24 @@ public partial class SnapshotsPage : UserControl
                     Style = (Style)FindResource("Lumina.Text.Section"),
                     Margin = new Thickness(0, GroupsHost.Children.Count == 0 ? 0 : 26, 0, 12),
                 });
-            foreach (var row in JustifiedRows(take, avail))
+            // The Resume / library grid itself: fixed 320x180 cards in a JustifiedWrapPanel,
+            // never justified rows that stretch one moment across the page.
+            var panel = new JustifiedWrapPanel();
+            foreach (var moment in take)
             {
-                var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Gap) };
-                foreach (var (moment, w, h) in row)
-                {
-                    var tile = CreateTile(moment, w, h,
-                        onOpen: () => ShowLightbox(moment),
-                        onPlay: () => PlayRequested?.Invoke(moment),
-                        onFavorite: () => ToggleFavorite(moment),
-                        onDelete: () => DeleteMoment(moment));
-                    tile.Margin = new Thickness(0, 0, Gap, 0);
-                    _tiles[moment.Id] = tile;
-                    panel.Children.Add(tile);
-                }
-                GroupsHost.Children.Add(panel);
+                var tile = CreateTile(moment,
+                    onOpen: () => ShowLightbox(moment),
+                    onPlay: () => PlayRequested?.Invoke(moment),
+                    onFavorite: () => ToggleFavorite(moment),
+                    onDelete: () => DeleteMoment(moment));
+                _tiles[moment.Id] = tile;
+                panel.Children.Add(tile);
             }
+            GroupsHost.Children.Add(panel);
         }
 
         UpdateEmptyState(shown.Count);
         if (keepScroll) Scroller.ScrollToVerticalOffset(scroll);
-    }
-
-    /// <summary>Rows at each picture's real aspect ratio, scaled so every full row fills the width exactly.</summary>
-    static IEnumerable<List<(Db.Snapshot Moment, double W, double H)>> JustifiedRows(List<Db.Snapshot> moments, double avail)
-    {
-        var row = new List<Db.Snapshot>();
-        double aspectSum = 0;
-        foreach (var m in moments)
-        {
-            row.Add(m);
-            aspectSum += Math.Clamp(m.Aspect, 0.5, 3.2);
-            double height = (avail - Gap * row.Count) / aspectSum;
-            if (height <= TargetRowHeight)
-            {
-                yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
-                row = new List<Db.Snapshot>();
-                aspectSum = 0;
-            }
-        }
-        if (row.Count > 0)
-        {
-            double height = Math.Min(TargetRowHeight, (avail - Gap * row.Count) / Math.Max(aspectSum, 0.1));
-            yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
-        }
     }
 
     void UpdateEmptyState(int shownCount)
@@ -295,77 +266,58 @@ public partial class SnapshotsPage : UserControl
     // ---------- tiles ----------
 
     /// <summary>
-    /// One moment as a tile, shared with Home and the details page shelf. At rest it is a plain
-    /// photo with only the title and time gradient; the favorite star and play button appear on
-    /// hover (or keyboard focus) and leave with it.
+    /// One moment as a card copied from the Resume / Continue watching tile (Lumina.HeroCard
+    /// inside Lumina.Card.Item): 320x180 art, radius 14, the same clip, gradient, accent-gradient
+    /// ring, 52px circular translucent play button with a white glyph, caption below the card,
+    /// whole-card scale 1.035 and lift -4 over 0.35s, art scale 1.04 over 0.6s, both with the
+    /// HeroCard spline. The only addition is the hover star at the top left, with no box behind it.
     /// </summary>
-    public static Border CreateTile(Db.Snapshot moment, double width, double height,
+    public static Border CreateTile(Db.Snapshot moment,
         Action onOpen, Action onPlay, Action? onFavorite = null, Action? onDelete = null)
     {
-        var imageScale = new ScaleTransform(1, 1);
-        var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = imageScale };
-        _ = LoadThumbAsync(image, moment.ImagePath, 640);
+        double cardW = ResourceDouble("Lumina.Size.HeroW", 320);
+        double cardH = ResourceDouble("Lumina.Size.HeroH", 180);
+        double radius = ResourceDouble("Lumina.RadiusValue.Surface", 14);
 
-        var gradientTop = new GradientStop(Colors.Transparent, 0);
-        var gradientBottom = new GradientStop(Color.FromArgb(0xB8, 0, 0, 0), 1);
-        var overlay = new Border
+        var artScale = new ScaleTransform(1, 1);
+        var artBrush = new ImageBrush { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top };
+        _ = LoadThumbAsync(source => artBrush.ImageSource = source, moment.ImagePath, 640);
+        var art = new Border
         {
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Padding = new Thickness(12, 26, 12, 10),
+            CornerRadius = new CornerRadius(radius),
+            Background = artBrush,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = artScale,
+        };
+
+        var artGrid = new Grid { Height = cardH };
+        var clipped = new Grid();
+        clipped.Clip = new RectangleGeometry(new Rect(0, 0, cardW, cardH), radius, radius);
+        var surface = new Border
+        {
+            CornerRadius = new CornerRadius(radius),
+            BorderThickness = new Thickness(1),
+        };
+        surface.SetResourceReference(Border.BackgroundProperty, "Lumina.Brush.Surface");
+        surface.SetResourceReference(Border.BorderBrushProperty, "Lumina.Brush.Border");
+        clipped.Children.Add(surface);
+        clipped.Children.Add(art);
+        artGrid.Children.Add(clipped);
+
+        // HeroCard's exact bottom gradient; it does not change on hover.
+        var gradient = new Border
+        {
+            CornerRadius = new CornerRadius(radius),
             IsHitTestVisible = false,
             Background = new LinearGradientBrush(
-                new GradientStopCollection { gradientTop, gradientBottom }, new Point(0, 0), new Point(0, 1)),
+                new GradientStopCollection
+                {
+                    new GradientStop(Color.FromArgb(0x00, 0, 0, 0), 0.55),
+                    new GradientStop(Color.FromArgb(0xB3, 0, 0, 0), 1),
+                }, new Point(0, 0), new Point(0, 1)),
         };
-        var overlayText = new StackPanel();
-        overlayText.Children.Add(new TextBlock
-        {
-            Text = moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath),
-            Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 14,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        // Resting: title and episode only. The scene time joins on hover, exactly once;
-        // there is no timestamp chip anywhere on the tile.
-        string restingSub = moment.Sub ?? "";
-        string hoverSub = string.Join("  ·  ", new[] { moment.Sub, moment.PositionSec is { } p ? MediaItem.Clock(p) : "" }
-            .Where(x => x.Length > 0));
-        TextBlock? subBlock = null;
-        if (hoverSub.Length > 0)
-        {
-            subBlock = new TextBlock
-            {
-                Text = restingSub,
-                Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12,
-                Visibility = restingSub.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
-            };
-            overlayText.Children.Add(subBlock);
-        }
-        TextBlock? dialogue = null;
-        if (!string.IsNullOrWhiteSpace(moment.Dialogue))
-        {
-            dialogue = new TextBlock
-            {
-                Text = moment.Dialogue.Trim(), Foreground = Brushes.White, FontSize = 12.5,
-                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 36,
-                FlowDirection = TextDirection.For(moment.Dialogue),
-                Visibility = Visibility.Collapsed,
-            };
-            overlayText.Children.Add(dialogue);
-        }
-        overlay.Child = overlayText;
+        artGrid.Children.Add(gradient);
 
-        var grid = new Grid();
-        grid.Children.Add(image);
-        grid.Children.Add(overlay);
-
-
-        // The Resume / Continue watching tile language (Lumina.HeroCard): circular translucent
-        // play glyph, accent-gradient ring, gentle art scale. Shared style, not a new invention.
-        var ring = new Border
-        {
-            CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2),
-            BorderBrush = Brushes.Transparent, IsHitTestVisible = false,
-        };
-        grid.Children.Add(ring);
         var playIcon = new Wpf.Ui.Controls.SymbolIcon
         {
             Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 22,
@@ -375,38 +327,39 @@ public partial class SnapshotsPage : UserControl
         {
             Width = 52, Height = 52, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand, Focusable = true,
+            Cursor = Cursors.Hand, Focusable = true, Foreground = Brushes.White,
             Style = TryStyle("Lumina.Btn.PlayGlyph"),
             Content = playIcon,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new ScaleTransform(0.85, 0.85),
+            Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed,
+            IsHitTestVisible = false,
         };
         System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
-        play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
-        play.IsHitTestVisible = false;
         play.Click += (_, e) => { e.Handled = true; onPlay(); };
-        grid.Children.Add(play);
+        artGrid.Children.Add(play);
 
         bool favorite = moment.Favorite;
         var starIcon = new Wpf.Ui.Controls.SymbolIcon
         {
-            Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = favorite, FontSize = 17,
+            Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = favorite, FontSize = 20,
             Foreground = favorite ? new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)) : Brushes.White,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Colors.Black, BlurRadius = 6, ShadowDepth = 1, Opacity = 0.65,
+            },
         };
         var star = new Button
         {
             Width = 34, Height = 34, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
-            Style = TryStyle("Lumina.Btn.Secondary"),
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            Style = TryStyle("Lumina.Btn.StarGlyph"),
             Content = starIcon,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new ScaleTransform(0.85, 0.85),
             ToolTip = favorite ? "Favorited" : "Add to favorites",
             Visibility = onFavorite != null ? Visibility.Visible : Visibility.Collapsed,
+            IsHitTestVisible = false,
         };
         System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
-        star.IsHitTestVisible = false;
         star.Click += (_, e) =>
         {
             e.Handled = true;
@@ -417,74 +370,86 @@ public partial class SnapshotsPage : UserControl
             System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
             onFavorite?.Invoke();
         };
-        grid.Children.Add(star);
+        artGrid.Children.Add(star);
 
+        var ring = new Border
+        {
+            CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(2),
+            BorderBrush = Brushes.Transparent, IsHitTestVisible = false,
+        };
+        artGrid.Children.Add(ring);
+
+        // Caption below the card, HeroCard's place and style; title, episode and scene time once.
+        string caption = string.Join("  ·  ", new[]
+            {
+                moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath),
+                moment.Sub,
+                moment.PositionSec is { } pos ? MediaItem.Clock(pos) : "",
+            }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var captionBlock = new TextBlock
+        {
+            Text = caption,
+            Style = TryStyle("Lumina.Text.Caption"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(2, 10, 2, 0),
+        };
+
+        var card = new StackPanel { Width = cardW, Background = Brushes.Transparent };
+        card.Children.Add(artGrid);
+        card.Children.Add(captionBlock);
+
+        var cardScale = new ScaleTransform(1, 1);
+        var cardLift = new TranslateTransform(0, 0);
         var tile = new Border
         {
-            Width = width, Height = height, CornerRadius = new CornerRadius(14),
-            Background = new SolidColorBrush(Color.FromRgb(0x16, 0x16, 0x1E)),
-            BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent,
-            Child = grid, Focusable = true, Cursor = Cursors.Hand, Tag = moment,
+            Width = cardW, Background = Brushes.Transparent,
+            Child = card, Focusable = true, Cursor = Cursors.Hand, Tag = moment,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new TransformGroup { Children = { cardScale, cardLift } },
+            // Lumina.Card.Item's footprint: content margin 4, item margin right 6, bottom 10.
+            Margin = new Thickness(4, 4, 10, 14),
         };
-        void Clip() => tile.Clip = new RectangleGeometry(new Rect(0, 0, tile.Width, tile.Height), 14, 14);
-        Clip();
-        tile.SizeChanged += (_, _) => Clip();
         System.Windows.Automation.AutomationProperties.SetName(tile,
             (moment.Title ?? "Snapshot") + (moment.PositionSec is { } pp ? " at " + MediaItem.Clock(pp) : ""));
 
+        bool revealed = false;
         void Reveal(bool on)
         {
+            if (revealed == on) return;
+            revealed = on;
             play.IsHitTestVisible = on;
             star.IsHitTestVisible = on;
-            if (subBlock != null)
-            {
-                subBlock.Text = on ? hoverSub : restingSub;
-                subBlock.Visibility = subBlock.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-            if (dialogue != null) dialogue.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            // HeroCard setters are instant: ring and play glyph appear with hover, no fade.
+            play.Opacity = on ? 1 : 0;
+            star.Opacity = on ? 1 : 0;
             if (on) ring.SetResourceReference(Border.BorderBrushProperty, "Lumina.Brush.AccentGradient");
             else { ring.ClearValue(Border.BorderBrushProperty); ring.BorderBrush = Brushes.Transparent; }
-            gradientTop.Color = on ? Color.FromArgb(0x59, 0, 0, 0) : Colors.Transparent;
-            gradientBottom.Color = Color.FromArgb(on ? (byte)0xE6 : (byte)0xB8, 0, 0, 0);
-            // One gentle ease for photo, play and star; instant when Windows animation is off.
+            Panel.SetZIndex(tile, on ? 10 : 0);
             bool animate = SystemParameters.ClientAreaAnimation;
-            void Fade(FrameworkElement el, double to)
-            {
-                if (!animate) { el.BeginAnimation(UIElement.OpacityProperty, null); el.Opacity = to; return; }
-                var fade = new DoubleAnimationUsingKeyFrames();
-                fade.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(250)),
-                    new KeySpline(0.16, 1, 0.3, 1)));
-                el.BeginAnimation(UIElement.OpacityProperty, fade);
-            }
-            void Scale(ScaleTransform t, double to)
+            void Anim(DependencyObject target, DependencyProperty property, double to, double ms)
             {
                 if (!animate)
                 {
-                    t.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                    t.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                    t.ScaleX = t.ScaleY = to;
+                    if (target is IAnimatable a) a.BeginAnimation(property, null);
+                    target.SetValue(property, to);
                     return;
                 }
-                DoubleAnimationUsingKeyFrames Anim()
-                {
-                    var a = new DoubleAnimationUsingKeyFrames();
-                    a.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(600)),
-                        new KeySpline(0.16, 1, 0.3, 1)));
-                    return a;
-                }
-                t.BeginAnimation(ScaleTransform.ScaleXProperty, Anim());
-                t.BeginAnimation(ScaleTransform.ScaleYProperty, Anim());
+                var anim = new DoubleAnimationUsingKeyFrames();
+                anim.KeyFrames.Add(new SplineDoubleKeyFrame(to,
+                    KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), new KeySpline(0.16, 1, 0.3, 1)));
+                ((IAnimatable)target).BeginAnimation(property, anim);
             }
-            Fade(play, on ? 1 : 0);
-            Fade(star, on ? 1 : 0);
-            Scale((ScaleTransform)play.RenderTransform, on ? 1 : 0.85);
-            Scale((ScaleTransform)star.RenderTransform, on ? 1 : 0.85);
-            Scale(imageScale, on ? 1.04 : 1);
+            // Lumina.Card.Item whole-card motion, then HeroCard art motion.
+            Anim(cardScale, ScaleTransform.ScaleXProperty, on ? 1.035 : 1, 350);
+            Anim(cardScale, ScaleTransform.ScaleYProperty, on ? 1.035 : 1, 350);
+            Anim(cardLift, TranslateTransform.YProperty, on ? -4 : 0, 350);
+            Anim(artScale, ScaleTransform.ScaleXProperty, on ? 1.04 : 1, 600);
+            Anim(artScale, ScaleTransform.ScaleYProperty, on ? 1.04 : 1, 600);
         }
         tile.Resources["ResetHover"] = (Action)(() => Reveal(false));
         bool KeyboardMode() => Window.GetWindow(tile) is { } w && FocusMode.GetKeyboard(w);
-        // Keyboard focus reveals the controls exactly like hover, but only in keyboard mode:
-        // a mouse click that hands the tile focus must not leave the hover state stuck on.
+        // Keyboard focus reveals exactly like hover, but only in keyboard mode: a mouse click
+        // that hands the tile focus must not leave the hover state stuck on.
         foreach (var btn in new[] { play, star })
         {
             btn.GotKeyboardFocus += (_, _) => { if (KeyboardMode()) Reveal(true); };
@@ -498,20 +463,13 @@ public partial class SnapshotsPage : UserControl
         {
             if (!(tile.IsKeyboardFocusWithin && KeyboardMode())) Reveal(false);
         };
-        tile.GotKeyboardFocus += (_, _) =>
-        {
-            if (!KeyboardMode()) return;
-            Reveal(true);
-            tile.BorderBrush = (Brush?)Application.Current.TryFindResource("Lumina.Brush.Accent") ?? Brushes.White;
-        };
+        tile.GotKeyboardFocus += (_, _) => { if (KeyboardMode()) Reveal(true); };
         tile.LostKeyboardFocus += (_, _) =>
         {
             if (!tile.IsMouseOver) Reveal(false);
-            tile.BorderBrush = Brushes.Transparent;
         };
         tile.MouseLeftButtonUp += (_, e) =>
         {
-            // The play button sits on the tile; its click is its own, not an open.
             for (var d = e.OriginalSource as DependencyObject; d != null && d != tile; d = VisualTreeHelper.GetParent(d))
                 if (d is Button) return;
             Reveal(false);   // never carry the hover state into the large view and back
@@ -519,7 +477,7 @@ public partial class SnapshotsPage : UserControl
         };
         tile.KeyDown += (_, e) =>
         {
-            if (e.OriginalSource is Button) return;   // the play button acts for itself
+            if (e.OriginalSource is Button) return;
             if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Reveal(false); onOpen(); }
             else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
         };
@@ -534,11 +492,14 @@ public partial class SnapshotsPage : UserControl
 
     static Style? TryStyle(string key) => Application.Current.TryFindResource(key) as Style;
 
-    static async Task LoadThumbAsync(Image image, string path, int maxWidth)
+    static double ResourceDouble(string key, double fallback) =>
+        Application.Current.TryFindResource(key) is double value ? value : fallback;
+
+    static async Task LoadThumbAsync(Action<ImageSource> apply, string path, int maxWidth)
     {
         var loaded = await Task.Run(() =>
             Conv.SharedImage.Convert(path, typeof(ImageSource), maxWidth, CultureInfo.InvariantCulture) as ImageSource);
-        if (loaded != null) image.Source = loaded;
+        if (loaded != null) apply(loaded);
     }
 
     public bool FocusFirstTile()
@@ -1014,13 +975,13 @@ public partial class SnapshotsPage : UserControl
     int NearestInRow(int index, int dir)
     {
         if (!_tiles.TryGetValue(_flat[index].Id, out var from)) return -1;
-        var fromPos = from.TranslatePoint(new Point(from.Width / 2, from.Height / 2), GroupsHost);
+        var fromPos = from.TranslatePoint(new Point(from.ActualWidth / 2, from.ActualHeight / 2), GroupsHost);
         int best = -1;
         double bestScore = double.MaxValue;
         for (int i = 0; i < _flat.Count; i++)
         {
             if (i == index || !_tiles.TryGetValue(_flat[i].Id, out var tile)) continue;
-            var pos = tile.TranslatePoint(new Point(tile.Width / 2, tile.Height / 2), GroupsHost);
+            var pos = tile.TranslatePoint(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2), GroupsHost);
             double dy = (pos.Y - fromPos.Y) * dir;
             if (dy < 20) continue;
             double score = dy * 4 + Math.Abs(pos.X - fromPos.X);

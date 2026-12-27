@@ -3060,11 +3060,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var current = moment;
             Border? tile = null;
-            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+            tile = SnapshotsPage.CreateTile(current,
                 onOpen: () => { SnapshotsPage.ResetHover(tile); SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(current.Id); },
                 onPlay: () => PlayFromSnapshot(current),
                 onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); });
-            tile.Margin = new Thickness(0, 0, 10, 0);
+            tile.Margin = new Thickness(4, 20, 10, 20);
             HomeSnapshotTiles.Children.Add(tile);
         }
     }
@@ -5377,11 +5377,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var current = moment;
             Border? tile = null;
-            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+            tile = SnapshotsPage.CreateTile(current,
                 onOpen: () => { SnapshotsPage.ResetHover(tile); _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
                 onPlay: () => PlayFromSnapshot(current),
                 onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); FillHomeSnapshots(); });
-            tile.Margin = new Thickness(0, 0, 10, 0);
+            tile.Margin = new Thickness(4, 20, 10, 20);
             DSnapshots.Children.Add(tile);
         }
     }
