@@ -4,6 +4,14 @@ All notable changes to **Nova Media** (formerly Lumina) are listed here. The for
 
 ## [Unreleased]
 
+### Added
+- **Snapshots gallery**: A new top-level Snapshots section shows every saved moment in justified cinematic rows at each picture's real aspect ratio, with search over title and dialogue (Persian/Arabic forms fold together), favorites, grouping by title, sorting, a large view, and **Play from here** back to the exact scene. A title's details page gains a Your snapshots shelf, and right-clicking the player's camera button opens the gallery. Pictures already in the snapshot folder are imported; their scene is unknown, so they show without Play from here.
+- **Snapshot capture settings**: Format (PNG/JPEG/WebP) with the size and quality trade-off explained in Settings, a JPEG/WebP quality slider with guidance, WebP lossless, PNG compression, naming styles with examples, scene-time formats (date plus 1h24m10s by default, plus 01-24-10 so names sort in scene order, 1h24m10s, 01.24.10, total minutes, date plus time, or no time), a custom name template, and organizing into a folder per title by default (or per title and season, or one flat folder), with the gallery reading every subfolder. Files are named like `Dune Part Two (2024) - 2026-12-27 - 1h24m10s.jpg` or `Severance - S02E04 - 2026-12-27 - 0h41m02s.jpg` and never overwrite.
+
+### Improved
+- **Snapshot capture cannot silently fail**: the exact named file is written first; if that produces nothing, a plain screenshot is taken and recorded instead; if the chosen folder is not writable, Pictures\Nova Media is used and the toast says so. A snapshot is only reported saved when a real file exists.
+- **Top bar**: section pills become icon-only in a narrow window (names stay as tooltips) instead of squeezing search and the menu.
+
 ## [2.1.0] - 2026-12-27
 
 ### Added

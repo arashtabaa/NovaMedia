@@ -292,6 +292,9 @@
                     <RadioButton x:Name="NavPlaylists" Content="Playlists" GroupName="nav" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="playlists">
                         <RadioButton.Tag><ui:SymbolIcon x:Name="NavPlaylistsIcon" Symbol="TextBulletListSquare24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
                     </RadioButton>
+                    <RadioButton x:Name="NavSnapshots" Content="Snapshots" GroupName="nav" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="snapshots" ToolTip="Snapshots">
+                        <RadioButton.Tag><ui:SymbolIcon x:Name="NavSnapshotsIcon" Symbol="Camera24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
+                    </RadioButton>
                     </StackPanel>
                 </StackPanel>
 
@@ -867,6 +870,21 @@
                         <TextBlock Text="Extras" Style="{StaticResource Lumina.Text.Section}" Margin="0,0,0,12" />
                         <WrapPanel x:Name="DExtras" AutomationProperties.Name="Extras" />
                     </StackPanel>
+                    <StackPanel x:Name="DSnapshotsBlock" Margin="44,18,44,0" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Your snapshots" Style="{StaticResource Lumina.Text.Section}" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Content="See all" Style="{StaticResource Lumina.Btn.Link}"
+                                    Click="OnDetailsSnapshotsSeeAll" AutomationProperties.Name="See all snapshots of this title" />
+                        </Grid>
+                        <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                      Focusable="False" PreviewMouseWheel="OnRowWheel" app:SmoothScroll.OwnsWheel="True">
+                            <StackPanel x:Name="DSnapshots" Orientation="Horizontal" Margin="0,2,0,6" />
+                        </ScrollViewer>
+                    </StackPanel>
                     <StackPanel x:Name="DMovieBlock" Margin="44,18,44,48">
                         <ComboBox x:Name="DVersion" MinWidth="260" HorizontalAlignment="Left" Visibility="Collapsed" AutomationProperties.Name="Version" SelectionChanged="OnVersionSelected" />
                     </StackPanel>
@@ -928,6 +946,9 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <!-- Snapshots: saved moments, each one a way back to its scene -->
+            <app:SnapshotsPage x:Name="SnapshotsPage" Margin="0,64,0,0" Visibility="Collapsed" />
 
             <!-- Discover (online catalog: TMDB primary with automatic Cinemeta fallback) -->
             <app:DiscoverPage x:Name="DiscoverPage" Margin="0,64,0,0" Visibility="Collapsed" />

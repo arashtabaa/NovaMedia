@@ -29,7 +29,7 @@ public static class Shortcuts
         new("audiocycle", "Next audio track", "script-message lumina-cycle audio", new[] { "b", "SHARP" }),
         new("crop", "Next crop ratio", "script-message lumina-do crop", new[] { "c" }),
         new("aspect", "Next aspect ratio", "script-message lumina-do aspect", new[] { "a" }),
-        new("snapshot", "Snapshot", "screenshot", new[] { "s" }),
+        new("snapshot", "Snapshot", "script-message lumina-snapshot", new[] { "s" }),
         new("slower", "Slower", "script-message lumina-speed -0.1", new[] { "[" }),
         new("faster", "Faster", "script-message lumina-speed 0.1", new[] { "]" }),
         new("speedreset", "Normal speed", "set speed 1", new[] { "BS" }),

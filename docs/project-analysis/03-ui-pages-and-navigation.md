@@ -30,7 +30,7 @@ Lumina uses **WPF (`FluentWindow` from `WPF-UI` `4.2.0`)** with **code-behind an
 
 ## 3. Navigable Pages & Modes Inside `MainWindow`
 
-`MainWindow` switches between 6 XAML page panels (`enum Page { Home, Library, Details, Folders, Playlists, Settings }`):
+`MainWindow` switches between 6 XAML page panels (`enum Page { Home, Discover, DiscoverDetails, Library, Details, Folders, Playlists, Snapshots, Settings } (Snapshots: `Ui/SnapshotsPage.xaml`, a top-bar pill after Playlists; pills go icon-only below 1300 px)`):
 
 ### Page 1: `HomePage` (`MainWindow.xaml:222`)
 - **ViewModel**: None (`MainWindow.xaml.cs`).

@@ -30,7 +30,7 @@ Open **Settings** from the menu button at the right end of the top bar. The sear
 
 **Performance**: hardware decoding (zero-copy Direct3D 11 with fallback, copy, or off); decoding threads; **keep the picture in step with** the sound (default, light on graphics) or the screen; what to do when the system cannot keep up; video renderer (gpu-next or gpu).
 
-**Snapshots**: folder and format for screenshots.
+**Snapshots**: where snapshots are saved (empty means Pictures\Nova Media); format with the size and quality trade-off explained (PNG lossless and largest, JPEG small and opens everywhere, WebP smaller than JPEG or lossless); JPEG/WebP quality slider (90+ near indistinguishable, around 80 balanced, below 70 artifacts; PNG quality never changes); WebP lossless; PNG compression (size against capture speed, never quality); naming style with examples, scene-time format (date plus 1h24m10s by default; also 01-24-10 so names sort in scene order, 1h24m10s, 01.24.10, total minutes, date plus time, or no time); organize into a folder per title by default (or per title and season, or one flat folder), with the gallery reading every subfolder and a custom name template with {title} {year} {season} {episode} {time} {date} {dialogue} tokens. Snapshots appear in the Snapshots section, where each one can take you back to its scene.
 
 **Accounts**: your TMDB, OpenSubtitles and OMDb keys, and Trakt client id (and an optional secret).
 

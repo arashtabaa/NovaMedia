@@ -10,6 +10,7 @@ using Lumina.Metadata;
 using Lumina.Player;
 using Lumina.Settings;
 using Lumina.Windows;
+using Lumina.Snapshots;
 using Lumina.Subtitles;
 using Lumina.Sync;
 using Lumina.Ui;
@@ -77,7 +78,7 @@ public record FolderRow(string Path, string Info, bool Locked = false)
 
 public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 {
-    enum Page { Home, Discover, DiscoverDetails, Library, Details, Folders, Playlists, Settings }
+    enum Page { Home, Discover, DiscoverDetails, Library, Details, Folders, Playlists, Snapshots, Settings }
 
     Mpv? _mpv;
     readonly Fullscreen _fs;
@@ -168,7 +169,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     // ================= top bar =================
 
     /// <summary>Every control the arrow keys walk along in the top bar, left to right.</summary>
-    FrameworkElement[] HeaderItems => new FrameworkElement[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, SearchBox, MenuBtn }
+    FrameworkElement[] HeaderItems => new FrameworkElement[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, NavSnapshots, SearchBox, MenuBtn }
         .Where(x => x.IsVisible && x.IsEnabled).ToArray();
 
     /// <summary>Moves the arrow keys along the top bar, one control at a time.</summary>
@@ -365,16 +366,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void OnMenuClose(object sender, RoutedEventArgs e) => Close();
 
+    /// <summary>The top bar sections, left to right. One list, so a new section is added in exactly one place.</summary>
+    RadioButton[] NavPills => new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, NavSnapshots };
+
+    readonly Dictionary<RadioButton, string> _navLabels = new();
+
     /// <summary>
-    /// A narrow window cannot hold the five pills with icons, search and the menu button at once. The section names matter most,
-    /// so the pill icons step aside; growing the window brings them back.
+    /// Eight sections with names need a wide window. Below that the pills become icon only (the name stays
+    /// as tooltip and for screen readers) instead of squeezing search and the menu off the bar.
     /// </summary>
     void FitTopBar()
     {
-        bool room = ActualWidth >= 1260;
-        Wordmark.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var icon in new[] { NavHomeIcon, NavDiscoverIcon, NavMoviesIcon, NavShowsIcon, NavResumeIcon, NavUnwatchedIcon, NavPlaylistsIcon })
-            icon.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
+        bool room = ActualWidth >= 1300;
+        Wordmark.Visibility = ActualWidth >= 1080 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var pill in NavPills)
+        {
+            if (!_navLabels.TryGetValue(pill, out var label))
+                _navLabels[pill] = label = pill.Content as string ?? "";
+            pill.Content = room ? label : "";
+            pill.ToolTip = room ? null : label;
+            System.Windows.Automation.AutomationProperties.SetName(pill, label);
+            if (pill.Tag is Wpf.Ui.Controls.SymbolIcon icon)
+                icon.Margin = room ? new Thickness(0, 0, 8, 0) : new Thickness(0);
+        }
         if (_searchExpanded) SearchField.Width = ExpandedSearchWidth;
         FitBillboard();
     }
@@ -842,7 +856,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Focus();
     }
 
-    FrameworkElement[] AllPages => new FrameworkElement[] { HomePage, DiscoverPage, DiscoverDetailsPage, LibraryPage, DetailsPage, FoldersPage, PlaylistsPage, SettingsPage };
+    FrameworkElement[] AllPages => new FrameworkElement[] { HomePage, DiscoverPage, DiscoverDetailsPage, LibraryPage, DetailsPage, FoldersPage, PlaylistsPage, SnapshotsPage, SettingsPage };
     readonly System.Collections.ObjectModel.ObservableCollection<PlaylistRow> _playlistRows = new();
     readonly PlaybackQueue _queue = new();
     string _playingPath = "";
@@ -916,6 +930,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         DiscoverDetailsPage.TrailerRequested += (title, key) => PlayDiscoverTrailer(title, key);
         DiscoverDetailsPage.TrailerCancelRequested += CloseTrailer;
         DiscoverDetailsPage.HeaderFocusRequested += () => FocusHeader();
+        SnapshotsPage.IsHidden = m => m.SourcePath is { } sp && IsLockedPath(sp);
+        SnapshotsPage.PlayRequested += PlayFromSnapshot;
+        SnapshotsPage.Notify += text => ShowGlobalToast(text, 3500);
         Closed += (_, _) => { DisposeIntro(); CancelDiscoverWarmUp(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
         // Swallow intro-skip clicks/keys (including release & auto-repeat) before any player/browse/shelf handler sees them.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(OnIntroPreviewMouseDown), handledEventsToo: true);
@@ -1664,6 +1681,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Page.Details => DetailsPage,
             Page.Folders => FoldersPage,
             Page.Playlists => PlaylistsPage,
+            Page.Snapshots => SnapshotsPage,
             _ => SettingsPage,
         };
         foreach (var el in AllPages)
@@ -1929,6 +1947,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return FirstFocusable(FoldersPage)?.Focus() == true;
             case Page.Playlists:
                 return FirstFocusable(PlaylistsPage)?.Focus() == true;
+            case Page.Snapshots:
+                return SnapshotsPage.FocusFirstTile() || FirstFocusable(SnapshotsPage)?.Focus() == true;
             case Page.Settings:
                 return FirstFocusable(SettingsPage)?.Focus() == true;
         }
@@ -1948,7 +1968,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     bool FocusHeader()
     {
-        var active = new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }
+        var active = NavPills
             .FirstOrDefault(r => r.IsChecked == true && r.IsVisible)
             ?? NavHome;
         return active.Focus();
@@ -2578,7 +2598,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _navHovered = null;
             UpdateNavPreview();
         };
-        foreach (var r in new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists })
+        foreach (var r in NavPills)
         {
             r.MouseEnter += (_, _) =>
             {
@@ -2600,7 +2620,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void UpdateNavPreview()
     {
-        var pills = new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists };
+        var pills = NavPills;
         RadioButton? target = null;
         if (FocusMode.GetKeyboard(this))
         {
@@ -2626,10 +2646,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         UpdateNavPreview();
         var radio = key switch
         {
-            "home" => NavHome, "discover" => NavDiscover, "movies" => NavMovies, "shows" => NavShows, "resume" => NavResume, "unwatched" => NavUnwatched, "playlists" => NavPlaylists, _ => null,
+            "home" => NavHome, "discover" => NavDiscover, "movies" => NavMovies, "shows" => NavShows, "resume" => NavResume, "unwatched" => NavUnwatched, "playlists" => NavPlaylists, "snapshots" => NavSnapshots, _ => null,
         };
         if (radio != null) radio.IsChecked = true;
-        else foreach (var r in new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }) r.IsChecked = false;
+        else foreach (var r in NavPills) r.IsChecked = false;
 
         // The sections that live behind the menu wear the accent on the menu button, so the current place is never a mystery.
         var inMenu = key is "folders" or "settings";
@@ -2674,6 +2694,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 break;
             case "folders": ClearHomePosition(); RenderFolders(); ShowPage(Page.Folders); break;
             case "playlists": ClearHomePosition(); ShowPage(Page.Playlists); RenderPlaylists(); break;
+            case "snapshots": ClearHomePosition(); ShowPage(Page.Snapshots); SnapshotsPage.Open(); break;
             case "settings": ClearHomePosition(); LoadSettings(); ShowPage(Page.Settings); break;
         }
     }
@@ -2932,6 +2953,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (_page == Page.Library) RenderLibrary();
         if (_page == Page.Folders) RenderFolders();
         if (_page == Page.Playlists) RenderPlaylists();   // a smart playlist's count follows scans and watching
+        if (_page == Page.Snapshots) SnapshotsPage.Refresh();   // locked folders hide or reveal their moments
         if (_page == Page.Details && _detailsKey != null) ShowDetails(_detailsKey, inPlace: true);   // episode pictures, cast and scores appear as they are fetched
     }
 
@@ -3305,6 +3327,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         FillVersions(en, sameTitle && _selEp != null ? en.Items.FirstOrDefault(i => i.Id == _selEp.Id) : null);   // also hides the picker for a show
+        FillDetailsSnapshots(en);
         DShowBlock.Visibility = en.IsShow ? Visibility.Visible : Visibility.Collapsed;
         DEpisodeTitle.Visibility = en.IsShow ? Visibility.Visible : Visibility.Collapsed;
         if (en.IsShow)
@@ -4199,6 +4222,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-record": ToggleRecording(m, path, item); break;
                         case "lumina-sleep": SleepCommand(m, a.Length > 1 ? a[1] : "cycle"); break;
                         case "lumina-bookmark": ToggleBookmark(m, path); break;
+                        case "lumina-snapshot": TakeSnapshot(m, path, item); break;
+                        case "lumina-snapshot-gallery": OpenSnapshotGallery(item?.Title); break;
                         case "lumina-bookmark-clear": Db.ClearBookmarks(path); PushBookmarks(m, path); m.ShowText("Bookmarks removed", 1800); break;
                         case "lumina-mark": if (a.Length > 3) MarkSkip(m, path, item, a[1], a[2], a[3]); break;
                         case "lumina-upnext-cancel": _upNextCancelled = path; break;
@@ -4795,6 +4820,129 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var (added, all) = Db.ToggleBookmark(path, t);
         PushBookmarks(m, path);
         m.ShowText(added ? $"Bookmark added at {MediaItem.Clock(t)}" : "Bookmark removed", 1800);
+    }
+
+    // ---- snapshots ----
+
+    /// <summary>
+    /// The camera button and the snapshot key land here. The host names the file, applies the format and
+    /// quality settings, and records the moment only once a real file exists. Capture itself is layered
+    /// (see SnapshotCapture) so a snapshot is never silently lost.
+    /// </summary>
+    void TakeSnapshot(Mpv m, string path, MediaItem? item)
+    {
+        double Num(string prop) => double.TryParse(m.Get(prop), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
+        bool isStream = path.Contains("://");
+        var parsed = item == null && !isStream ? NameParser.Parse(Path.GetFileNameWithoutExtension(path)) : null;
+        var source = new SnapshotSource(
+            SourcePath: isStream ? null : path,   // a stream address can carry credentials; never stored
+            Title: item?.Title ?? parsed?.Title ?? (isStream ? m.Get("media-title") : Path.GetFileNameWithoutExtension(path)),
+            Kind: item?.Kind ?? parsed?.Kind,
+            Year: item?.Year ?? parsed?.Year,
+            Season: item?.Season ?? parsed?.Season,
+            Episode: item?.Episode ?? parsed?.Episode,
+            PositionSec: Num("time-pos"),
+            DurationSec: Num("duration") is > 0 and var d ? d : null,
+            Dialogue: m.Get("sub-text")?.Trim() is { Length: > 0 } line ? line : null);
+        var settings = SnapshotCaptureSettings.FromSettings();
+        var takenAt = DateTime.Now;
+        // Writing a several-megabyte PNG can take a moment; keep it off the window thread, toast from there.
+        _ = Task.Run(() =>
+        {
+            var result = SnapshotCapture.Capture(
+                args => m.Command(args), (name, value) => m.Set(name, value), settings, source, takenAt);
+            if (result.Ok && result.ImagePath is { } image)
+            {
+                var size = SnapshotImageInfo.SizeOf(image);
+                try
+                {
+                    Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
+                        source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
+                        new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                }
+                catch (Microsoft.Data.Sqlite.SqliteException) { /* the picture is saved; the gallery import will adopt it */ }
+            }
+            Dispatcher.BeginInvoke(() =>
+            {
+                try { m.ShowText(result.Message, result.Ok ? 2600 : 4200); }
+                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+            });
+        });
+    }
+
+    /// <summary>From the player's snapshot menu: leave playback and land in the gallery, filtered to this title.</summary>
+    void OpenSnapshotGallery(string? title)
+    {
+        _detailsKey = null;
+        Stop();
+        SetNav("snapshots");
+        ShowPage(Page.Snapshots);
+        SnapshotsPage.Open(title);
+    }
+
+    /// <summary>Play from here: the exact saved second, in the built-in player (an external one cannot take a start time).</summary>
+    void PlayFromSnapshot(Db.Snapshot moment)
+    {
+        if (moment.SourcePath is not { Length: > 0 } source || SnapshotGalleryLogic.ReturnStart(moment) is not { } at) return;
+        if (!File.Exists(source))
+        {
+            ShowGlobalToast("That video has moved or been deleted. Locate it from the snapshot first.", 4200, FloatingToast.ToastKind.Error);
+            return;
+        }
+        if (_mpv is { } m && Stage.Visibility == Visibility.Visible &&
+            string.Equals(_playingPath, source, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                m.Command("seek", at.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
+                m.Set("pause", "no");
+                return;
+            }
+            catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { /* reload below */ }
+        }
+        var item = _entries.SelectMany(en => en.Items)
+            .FirstOrDefault(i => string.Equals(i.Path, source, StringComparison.OrdinalIgnoreCase));
+        _launch = new LaunchArgs(new[] { source }, StartSeconds: at);
+        _pageBeforePlay = Page.Snapshots;
+        Play(source, item, with: "lumina");
+    }
+
+    /// <summary>The details page shelf: this title's moments, newest first, each one a way back to its scene.</summary>
+    void FillDetailsSnapshots(LibraryEntry en)
+    {
+        DSnapshots.Children.Clear();
+        List<Db.Snapshot> moments;
+        try
+        {
+            moments = Db.SnapshotsForSources(en.Items.Select(i => i.Path).ToList())
+                .Where(m => File.Exists(m.ImagePath) && !IsLockedPath(m.SourcePath ?? ""))
+                .Take(12).ToList();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { moments = new List<Db.Snapshot>(); }
+        DSnapshotsBlock.Visibility = moments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var moment in moments)
+        {
+            var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+                onOpen: () => { _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
+                onPlay: () => PlayFromSnapshot(moment),
+                onFavorite: () =>
+                {
+                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
+                    FillDetailsSnapshots(en);
+                });
+            tile.Margin = new Thickness(0, 0, 10, 0);
+            DSnapshots.Children.Add(tile);
+        }
+    }
+
+    void OnDetailsSnapshotsSeeAll(object sender, RoutedEventArgs e)
+    {
+        if (_entry == null) return;
+        _detailsKey = null;
+        SetNav("snapshots");
+        ShowPage(Page.Snapshots);
+        SnapshotsPage.Open(_entry.Title);
     }
 
     // ---- seek bar previews ----

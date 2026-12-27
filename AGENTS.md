@@ -9,7 +9,7 @@
 - **Runtime & Language**: C# / .NET 10 (`net10.0-windows`, `x64`, `Nullable=enable`)
 - **UI Framework**: WPF (`UseWPF=true`) + `WPF-UI` `4.2.0` (code-behind architecture; no MVVM/DI currently)
 - **Media Engine**: `libmpv` (`libmpv-2.dll`, x64 P/Invoke via `Mpv.cs` + `HwndHost` via `MpvHost.cs`) + Lua/ASS controller (`src/Lumina/scripts/lumina-osc.lua`)
-- **Database**: SQLite via `Microsoft.Data.Sqlite` `10.*` (`src/Lumina/Library/Db.cs`, schema v13, 21 tables)
+- **Database**: SQLite via `Microsoft.Data.Sqlite` `10.*` (`src/Lumina/Library/Db.cs`, schema v16)
 - **Testing**: `xUnit` `2.5.3` (`tests/Lumina.Tests`, 79 test files, 1,241 tests)
 
 ## Windows Build & Test Commands

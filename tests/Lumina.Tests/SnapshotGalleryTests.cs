@@ -1,0 +1,408 @@
+using System.IO;
+using Lumina.Library;
+using Lumina.Settings;
+using Lumina.Snapshots;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace Lumina.Tests;
+
+public class SnapshotNamingTests
+{
+    static SnapshotMomentInfo Movie(string title = "Dune Part Two", int? year = 2024, double at = 5050) =>
+        new(title, year, null, null, at, "Some dialogue", @"C:\Films\Dune.Part.Two.2024.mkv", new DateTime(2026, 12, 27, 16, 39, 5));
+
+    static SnapshotMomentInfo Episode() =>
+        new("Severance", 2022, 2, 4, 2462, null, @"C:\Shows\Severance.S02E04.mkv", new DateTime(2026, 12, 27, 16, 39, 5));
+
+    [Fact]
+    public void DefaultNameReadsLikeTheMoment()
+    {
+        Assert.Equal("Dune Part Two (2024) - 2026-12-27 - 1h24m10s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null, Movie()));
+        Assert.Equal("Severance - S02E04 - 2026-12-27 - 0h41m02s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null, Episode()));
+        Assert.Equal(".jpg", SnapshotNaming.ExtensionFor("jpg"));
+        Assert.Equal(".png", SnapshotNaming.ExtensionFor("png"));
+        Assert.Equal(".webp", SnapshotNaming.ExtensionFor("webp"));
+    }
+
+    [Theory]
+    [InlineData(SnapshotNaming.TimeDateLetters, "2026-12-27 - 1h24m10s")]
+    [InlineData(SnapshotNaming.TimeDash, "01-24-10")]
+    [InlineData(SnapshotNaming.TimeLetters, "1h24m10s")]
+    [InlineData(SnapshotNaming.TimeDots, "01.24.10")]
+    [InlineData(SnapshotNaming.TimeMinutes, "84m10s")]
+    [InlineData(SnapshotNaming.TimeDate, "2026-12-27 01-24-10")]
+    [InlineData(SnapshotNaming.TimeNone, "")]
+    public void EverySceneTimeFormat(string format, string expected)
+    {
+        Assert.Equal(expected, SnapshotNaming.SceneTime(5050, format, new DateTime(2026, 12, 27)));
+        Assert.DoesNotContain(":", SnapshotNaming.SceneTime(5050, format, new DateTime(2026, 12, 27)));
+    }
+
+    [Fact]
+    public void ShortScenesAndNoTimeNames()
+    {
+        Assert.Equal("41m02s", SnapshotNaming.SceneTime(2462, SnapshotNaming.TimeLetters));
+        Assert.Equal("41m02s", SnapshotNaming.SceneTime(2462, SnapshotNaming.TimeMinutes));
+        Assert.Equal("Dune Part Two (2024)",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null, Movie(), 1, SnapshotNaming.TimeNone));
+        Assert.Equal("Dune Part Two (2024) - 1h24m10s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null, Movie(), 1, SnapshotNaming.TimeLetters));
+    }
+
+    [Fact]
+    public void OtherStylesAndCustomTemplate()
+    {
+        Assert.Equal("Dune Part Two (2024) - 2026-12-27 16-39-05",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleDate, null, Movie()));
+        Assert.Equal("Dune.Part.Two.2024 - 2026-12-27 - 1h24m10s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleFileTime, null, Movie()));
+        Assert.Equal("Snapshot 0007",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleNumbered, null, Movie(), nextNumber: 7));
+        Assert.Equal("Severance S02E04 - 00.41.02",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleCustom, "{title} {season}{episode} - {time}",
+                Episode(), 1, SnapshotNaming.TimeDots));
+        // Empty tokens disappear with their separators instead of leaving "Title () -".
+        Assert.Equal("Dune Part Two - 2026-12-27 - 1h24m10s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleCustom, "{title} ({season}) - {time}", Movie()));
+    }
+
+    [Fact]
+    public void SanitizeKeepsPersianAndDropsWindowsForbidden()
+    {
+        Assert.Equal("فیلم زیبا - 2026-12-27 - 0h01m00s",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null, Movie("فیلم زیبا", null, 60)));
+        Assert.Equal("a b c d e f g h i j", SnapshotNaming.Sanitize("a<b>c:d\"e/f\\g|h?i*j"));
+        Assert.Equal("name", SnapshotNaming.Sanitize("name...   "));
+        Assert.Equal("CON snapshot", SnapshotNaming.Sanitize("CON"));
+        Assert.True(SnapshotNaming.Sanitize(new string('x', 300)).Length <= SnapshotNaming.MaxBaseLength);
+    }
+
+    [Fact]
+    public void UniquePathNeverOverwrites()
+    {
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { @"C:\Pics\Dune - 01-24-10.jpg", @"C:\Pics\Dune - 01-24-10 (2).jpg" };
+        Assert.Equal(@"C:\Pics\Dune - 01-24-10 (3).jpg",
+            SnapshotNaming.UniquePath(@"C:\Pics", "Dune - 01-24-10", ".jpg", taken.Contains));
+        Assert.Equal(@"C:\Pics\Other.jpg",
+            SnapshotNaming.UniquePath(@"C:\Pics", "Other", ".jpg", taken.Contains));
+    }
+
+    [Fact]
+    public void FolderPerTitleAndSeason()
+    {
+        Assert.Equal(@"C:\Pics", SnapshotNaming.FolderFor(@"C:\Pics", "flat", "Dune Part Two", 2024, null));
+        Assert.Equal(@"C:\Pics\Dune Part Two (2024)",
+            SnapshotNaming.FolderFor(@"C:\Pics", "per-title", "Dune Part Two", 2024, null));
+        Assert.Equal(@"C:\Pics\Severance (2022)\Season 02",
+            SnapshotNaming.FolderFor(@"C:\Pics", "per-title-season", "Severance", 2022, 2));
+        Assert.Equal(@"C:\Pics\Severance (2022)",
+            SnapshotNaming.FolderFor(@"C:\Pics", "per-title-season", "Severance", 2022, null));
+        // Folder names are sanitized like file names.
+        Assert.Equal(@"C:\Pics\What If (2021)",
+            SnapshotNaming.FolderFor(@"C:\Pics", "per-title", "What: If?", 2021, null));
+    }
+}
+
+public class SnapshotSettingsTests : IDisposable
+{
+    readonly string _file = Path.Combine(Path.GetTempPath(), "lumina-snap-settings-" + Guid.NewGuid().ToString("N") + ".json");
+    readonly string? _old = Environment.GetEnvironmentVariable("LUMINA_CONFIG");
+
+    public SnapshotSettingsTests() => Environment.SetEnvironmentVariable("LUMINA_CONFIG", _file);
+    public void Dispose() { Environment.SetEnvironmentVariable("LUMINA_CONFIG", _old); File.Delete(_file); }
+
+    [Fact]
+    public void CaptureOptionsCarryFormatQualityAndCompression()
+    {
+        var s = new SnapshotCaptureSettings(@"C:\Pics", "webp", 88, true, 5, "title-time", null, "hms-letters");
+        var opts = s.MpvOptions(@"C:\Pics").ToDictionary(o => o.Name, o => o.Value);
+        Assert.Equal("webp", opts["screenshot-format"]);
+        Assert.Equal("88", opts["screenshot-jpeg-quality"]);
+        Assert.Equal("88", opts["screenshot-webp-quality"]);
+        Assert.Equal("yes", opts["screenshot-webp-lossless"]);
+        Assert.Equal("5", opts["screenshot-png-compression"]);
+        Assert.Equal(@"C:\Pics", opts["screenshot-directory"]);
+        Assert.Equal(".webp", s.Extension);
+    }
+
+    [Fact]
+    public void SettingsRoundTripAndChangedValuesReachMpv()
+    {
+        AppSettings.Set("snapshots.format", "jpg");
+        AppSettings.Set("snapshots.quality", "80");
+        AppSettings.Set("snapshots.timeFormat", "minutes");
+        AppSettings.Set("snapshots.naming", "custom");
+        AppSettings.Set("snapshots.template", "{title} {time}");
+        AppSettings.Set("snapshots.organize", "per-title-season");
+        var s = SnapshotCaptureSettings.FromSettings();
+        Assert.Equal("jpg", s.Format);
+        Assert.Equal(80, s.Quality);
+        Assert.Equal("minutes", s.TimeFormat);
+        Assert.Equal("custom", s.NamingStyle);
+        Assert.Equal("per-title-season", s.Organize);
+        var lines = AppSettings.MpvLines();
+        Assert.Contains("screenshot-format=jpg", lines);
+        Assert.Contains("screenshot-jpeg-quality=80", lines);
+        Assert.Contains("screenshot-webp-quality=80", lines);
+    }
+
+    [Fact]
+    public void FormatHelpExplainsTheTradeOff()
+    {
+        var format = Catalog.Find("snapshots.format")!;
+        Assert.Contains("lossless", format.Help);
+        Assert.Contains("JPEG", format.Help);
+        Assert.Contains("WebP", format.Help);
+        Assert.Contains("PNG quality never changes", Catalog.Find("snapshots.quality")!.Help);
+        Assert.Contains("colon", Catalog.Find("snapshots.timeFormat")!.Help);
+    }
+}
+
+public class SnapshotCaptureTests : IDisposable
+{
+    readonly string _dir = Path.Combine(Path.GetTempPath(), "lumina-snap-" + Guid.NewGuid().ToString("N"));
+
+    public SnapshotCaptureTests() => Directory.CreateDirectory(_dir);
+    public void Dispose() => Directory.Delete(_dir, true);
+
+    SnapshotCaptureSettings Settings(string folder, string organize = "flat") =>
+        new(folder, "jpg", 92, false, 7, SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeDash, organize);
+
+    static SnapshotSource Source() =>
+        new(@"C:\Films\Dune.mkv", "Dune Part Two", "movie", 2024, null, null, 5050, 9960, "A line");
+
+    [Fact]
+    public void ExactNamedFileIsWrittenAndOptionsApplied()
+    {
+        var options = new Dictionary<string, string>();
+        var result = SnapshotCapture.Capture(
+            args => { if (args[0] == "screenshot-to-file") File.WriteAllBytes(args[1], new byte[] { 1, 2, 3 }); },
+            (n, v) => options[n] = v,
+            Settings(_dir), Source(), new DateTime(2026, 12, 27));
+        Assert.True(result.Ok);
+        Assert.Equal("Dune Part Two (2024) - 01-24-10.jpg", Path.GetFileName(result.ImagePath));
+        Assert.Contains("Dune Part Two (2024) - 01-24-10.jpg", result.Message);
+        Assert.Equal("92", options["screenshot-jpeg-quality"]);
+        Assert.False(result.UsedFallbackFolder);
+    }
+
+    [Fact]
+    public void PlainScreenshotFallbackFindsTheFileMpvWrote()
+    {
+        var result = SnapshotCapture.Capture(
+            args =>
+            {
+                if (args[0] == "screenshot-to-file") File.WriteAllBytes(args[1], Array.Empty<byte>()); // partial, empty
+                if (args[0] == "screenshot") File.WriteAllBytes(Path.Combine(_dir, "mpv-shot0009.jpg"), new byte[] { 9 });
+            },
+            (_, _) => { },
+            Settings(_dir), Source(), new DateTime(2026, 12, 27));
+        Assert.True(result.Ok);
+        Assert.Equal("mpv-shot0009.jpg", Path.GetFileName(result.ImagePath));
+    }
+
+    [Fact]
+    public void UnwritableFolderFallsBackAndSaysSo()
+    {
+        var blocker = Path.Combine(_dir, "a-file-not-a-folder");
+        File.WriteAllText(blocker, "x");
+        var fallback = Path.Combine(_dir, "fallback");
+        var result = SnapshotCapture.Capture(
+            args => { if (args[0] == "screenshot-to-file") File.WriteAllBytes(args[1], new byte[] { 1 }); },
+            (_, _) => { },
+            Settings(blocker), Source(), new DateTime(2026, 12, 27), defaultFolder: fallback);
+        Assert.True(result.Ok);
+        Assert.True(result.UsedFallbackFolder);
+        Assert.StartsWith(fallback, result.ImagePath);
+        Assert.Contains("not writable", result.Message);
+    }
+
+    [Fact]
+    public void PerTitleFolderIsCreatedAndUsed()
+    {
+        var result = SnapshotCapture.Capture(
+            args => { if (args[0] == "screenshot-to-file") File.WriteAllBytes(args[1], new byte[] { 1 }); },
+            (_, _) => { },
+            Settings(_dir, "per-title"), Source(), new DateTime(2026, 12, 27));
+        Assert.True(result.Ok);
+        Assert.Equal(Path.Combine(_dir, "Dune Part Two (2024)", "Dune Part Two (2024) - 01-24-10.jpg"), result.ImagePath);
+        Assert.False(result.UsedFallbackFolder);
+    }
+
+    [Fact]
+    public void BlockedSubfolderFallsBackToBaseFolder()
+    {
+        File.WriteAllText(Path.Combine(_dir, "Dune Part Two (2024)"), "a file where the folder should be");
+        var result = SnapshotCapture.Capture(
+            args => { if (args[0] == "screenshot-to-file") File.WriteAllBytes(args[1], new byte[] { 1 }); },
+            (_, _) => { },
+            Settings(_dir, "per-title"), Source(), new DateTime(2026, 12, 27));
+        Assert.True(result.Ok);
+        Assert.True(result.UsedFallbackFolder);
+        Assert.Equal(_dir, Path.GetDirectoryName(result.ImagePath));
+    }
+
+    [Fact]
+    public void RecursiveScanFindsFlatAndPerTitlePictures()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "Dune Part Two (2024)"));
+        Directory.CreateDirectory(Path.Combine(_dir, "Severance (2022)", "Season 02"));
+        File.WriteAllBytes(Path.Combine(_dir, "mpv-shot0001.jpg"), new byte[] { 1 });
+        File.WriteAllBytes(Path.Combine(_dir, "Dune Part Two (2024)", "a.jpg"), new byte[] { 1 });
+        File.WriteAllBytes(Path.Combine(_dir, "Severance (2022)", "Season 02", "b.png"), new byte[] { 1 });
+        File.WriteAllText(Path.Combine(_dir, "notes.txt"), "not a picture");
+        var found = SnapshotGalleryLogic.ScanFolderImages(_dir);
+        Assert.Equal(3, found.Count);
+        // And reconciliation imports the nested ones as unknown-origin moments.
+        var (imports, _) = SnapshotGalleryLogic.Reconcile(Array.Empty<Db.Snapshot>(), found);
+        Assert.Equal(3, imports.Count);
+    }
+
+    [Fact]
+    public void TotalFailureIsHonest()
+    {
+        var result = SnapshotCapture.Capture(
+            _ => throw new InvalidOperationException("mpv refused"),
+            (_, _) => throw new InvalidOperationException("nope"),
+            Settings(_dir), Source(), new DateTime(2026, 12, 27));
+        Assert.False(result.Ok);
+        Assert.Null(result.ImagePath);
+        Assert.Contains("could not be saved", result.Message);
+    }
+}
+
+[Collection("db")]
+public class SnapshotDbTests : IDisposable
+{
+    readonly string _dir = Path.Combine(Path.GetTempPath(), "lumina-snapdb-" + Guid.NewGuid().ToString("N"));
+
+    public SnapshotDbTests()
+    {
+        Directory.CreateDirectory(_dir);
+        Environment.SetEnvironmentVariable("LUMINA_DB", Path.Combine(_dir, "t.db"));
+        Db.Init();
+    }
+
+    public void Dispose() { SqliteConnection.ClearAllPools(); Directory.Delete(_dir, true); }
+
+    [Fact]
+    public void MomentsRecordFavoriteRelinkAndDelete()
+    {
+        Assert.True(Db.SchemaVersion() >= 16);
+        var id = Db.AddSnapshot(@"C:\Pics\a.jpg", @"C:\Films\Dune.mkv", "Dune Part Two", "movie",
+            2024, null, null, 5050, 9960, "یک جمله", 1000, 1920, 1080);
+        Db.AddSnapshot(@"C:\Pics\old.jpg", null, null, null, null, null, null, null, null, null, 500, 1280, 720);
+
+        var all = Db.Snapshots();
+        Assert.Equal(2, all.Count);
+        Assert.Equal(id, all[0].Id); // newest first
+        Assert.True(all[0].CanReturn);
+        Assert.False(all[1].CanReturn); // imported, origin unknown
+        Assert.Equal(5050, SnapshotGalleryLogic.ReturnStart(all[0]));
+        Assert.Null(SnapshotGalleryLogic.ReturnStart(all[1]));
+
+        Db.SetSnapshotFavorite(id, true);
+        Assert.True(Db.Snapshots()[0].Favorite);
+        // Re-recording the same picture refreshes facts but keeps the favorite.
+        Db.AddSnapshot(@"C:\Pics\a.jpg", @"C:\Films\Dune.mkv", "Dune Part Two", "movie",
+            2024, null, null, 5051, 9960, "یک جمله", 1000, 1920, 1080);
+        Assert.True(Db.Snapshots()[0].Favorite);
+        Assert.Equal(2, Db.Snapshots().Count);
+
+        Db.RelinkSnapshot(id, @"D:\Moved\Dune.mkv");
+        Assert.Equal(@"D:\Moved\Dune.mkv", Db.Snapshots()[0].SourcePath);
+        Assert.Single(Db.SnapshotsForSources(new[] { @"D:\Moved\Dune.mkv" }));
+
+        Db.DeleteSnapshot(id);
+        Assert.Single(Db.Snapshots());
+    }
+}
+
+public class SnapshotGalleryLogicTests
+{
+    static Db.Snapshot M(long id, string? title, string? dialogue = null, bool fav = false,
+        long created = 0, int? season = null, int? episode = null, double? pos = null, string? source = @"C:\f.mkv") =>
+        new(id, $@"C:\Pics\{id}.jpg", source, title, "movie", 2024, season, episode, pos, null, dialogue,
+            created, 1920, 1080, fav);
+
+    [Fact]
+    public void SearchFoldsPersianAndArabicForms()
+    {
+        var moments = new[] { M(1, "Film", "يك جمله زيبا"), M(2, "Other", "nothing") };
+        // Arabic ي/ك in the stored line, Persian ی/ک in the query: still found.
+        Assert.Single(SnapshotGalleryLogic.Filter(moments, "یک جمله", false));
+        Assert.Single(SnapshotGalleryLogic.Filter(moments, "film", false));
+        Assert.Equal(2, SnapshotGalleryLogic.Filter(moments, "", false).Count);
+    }
+
+    [Fact]
+    public void FavoritesAndHiddenAreRespected()
+    {
+        var moments = new[] { M(1, "A", fav: true), M(2, "B"), M(3, "C", fav: true) };
+        Assert.Equal(2, SnapshotGalleryLogic.Filter(moments, null, true).Count);
+        Assert.Single(SnapshotGalleryLogic.Filter(moments, null, true, m => m.Id == 3));
+    }
+
+    [Fact]
+    public void GroupingRunsInSceneOrderWithImportedLast()
+    {
+        var moments = new[]
+        {
+            M(1, "Severance", season: 2, episode: 4, pos: 100, created: 10),
+            M(2, "Severance", season: 1, episode: 1, pos: 50, created: 30),
+            M(3, null, source: null, created: 20),
+        };
+        var groups = SnapshotGalleryLogic.GroupByTitle(moments);
+        Assert.Equal("Severance", groups[0].Title);
+        Assert.Equal(new long[] { 2, 1 }, groups[0].Moments.Select(m => m.Id));
+        Assert.Equal("Imported snapshots", groups[1].Title);
+    }
+
+    [Fact]
+    public void ReconcileImportsNewAndHidesMissing()
+    {
+        var records = new[] { M(1, "A"), M(2, "B") };
+        var folder = new[] { (@"C:\Pics\1.jpg", 100L), (@"C:\Pics\new.png", 200L), (@"C:\Pics\notes.txt", 300L) };
+        var (imports, visible) = SnapshotGalleryLogic.Reconcile(records, folder,
+            exists: p => p.EndsWith("1.jpg"));
+        Assert.Single(imports);
+        Assert.Equal(@"C:\Pics\new.png", imports[0].Path);
+        Assert.Single(visible);
+    }
+
+    [Fact]
+    public void CountLineReadsNaturally()
+    {
+        Assert.Equal("No moments yet", SnapshotGalleryLogic.CountLine(Array.Empty<Db.Snapshot>()));
+        Assert.Equal("1 moment from 1 title", SnapshotGalleryLogic.CountLine(new[] { M(1, "A") }));
+        Assert.Equal("3 moments from 2 titles",
+            SnapshotGalleryLogic.CountLine(new[] { M(1, "A"), M(2, "A"), M(3, "B") }));
+    }
+}
+
+public class SnapshotImageInfoTests
+{
+    [Fact]
+    public void ReadsPngJpegAndWebpHeaders()
+    {
+        var png = new byte[24];
+        png[0] = 0x89; png[1] = (byte)'P'; png[2] = (byte)'N'; png[3] = (byte)'G';
+        png[18] = 0x07; png[19] = 0x80; // 1920
+        png[22] = 0x04; png[23] = 0x38; // 1080
+        Assert.Equal((1920, 1080), SnapshotImageInfo.SizeOf(png));
+
+        var webp = new byte[30];
+        "RIFF"u8.CopyTo(webp); "WEBP"u8.CopyTo(webp.AsSpan(8)); "VP8X"u8.CopyTo(webp.AsSpan(12));
+        webp[24] = 0x7F; webp[25] = 0x07; // 1919 + 1
+        webp[27] = 0x37; webp[28] = 0x04; // 1079 + 1
+        Assert.Equal((1920, 1080), SnapshotImageInfo.SizeOf(webp));
+
+        var jpg = new byte[] { 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x38, 0x07, 0x80, 0x03 };
+        Assert.Equal((1920, 1080), SnapshotImageInfo.SizeOf(jpg));
+        Assert.Null(SnapshotImageInfo.SizeOf(new byte[] { 1, 2, 3 }));
+    }
+}
