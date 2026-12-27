@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Shell;
 
 namespace Lumina.Player;
 
@@ -124,6 +125,9 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
     WindowState _state;
     WindowStyle _style;
     ResizeMode _resize;
+    Thickness _resizeBorder;
+    double _captionHeight;
+    bool _chromeSaved;
     bool _topmost;
     bool _wasActivatedSinceEnter;
     long _enteredAt;
@@ -634,6 +638,20 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
             ? new Rect(window.Left, window.Top, window.Width, window.Height)
             : window.RestoreBounds;
 
+        // The custom chrome keeps an invisible resize border (and caption strip) around the window even when
+        // ResizeMode is NoResize, so in fullscreen the screen edges still show resize arrows and the idle
+        // cursor never hides there: that strip is non-client area, outside the video surface that hides it.
+        // Zero both for fullscreen only; Exit restores them, so windowed resizing is untouched.
+        var windowChrome = WindowChrome.GetWindowChrome(window);
+        _chromeSaved = windowChrome != null;
+        if (windowChrome != null)
+        {
+            _resizeBorder = windowChrome.ResizeBorderThickness;
+            _captionHeight = windowChrome.CaptionHeight;
+            windowChrome.ResizeBorderThickness = new Thickness(0);
+            windowChrome.CaptionHeight = 0;
+        }
+
         // Normal first: a maximized window would keep clamping itself to the work area.
         window.WindowState = WindowState.Normal;
         window.WindowStyle = WindowStyle.None;
@@ -684,6 +702,12 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
         Frame(exitHwnd, false);
         window.Topmost = _topmost;
         window.ResizeMode = _resize;
+        if (_chromeSaved && WindowChrome.GetWindowChrome(window) is { } windowChrome)
+        {
+            windowChrome.ResizeBorderThickness = _resizeBorder;
+            windowChrome.CaptionHeight = _captionHeight;
+        }
+        _chromeSaved = false;
         window.WindowStyle = _style;
         window.WindowState = WindowState.Normal;
         // Put the normal bounds back centered on the monitor before maximizing, or "restore" would later mean fullscreen-sized.
