@@ -242,13 +242,13 @@ public class EmbeddedSubtitleTests
         var stts = FullBox("stts", U32(1), U32((uint)deltas.Length), U32(deltas[0]));
         if (deltas.Distinct().Count() > 1)
             stts = FullBox("stts", U32((uint)deltas.Length),
-                deltas.SelectMany(d => new[] { U32(1), U32(d) }).ToArray());
+                deltas.SelectMany(d => new[] { U32(1), U32(d) }).SelectMany(b => b).ToArray());
         var subStbl = Box("stbl",
             FullBox("stsd", U32(1), Box(format, new byte[28])),
             stts,
             FullBox("stsc", U32(1), U32(1), U32((uint)samples.Length), U32(1)),
             FullBox("stsz", U32(0), U32((uint)samples.Length),
-                samples.Select(s => U32((uint)s.Length)).ToArray()),
+                samples.Select(s => U32((uint)s.Length)).SelectMany(b => b).ToArray()),
             FullBox("stco", U32(1), U32(chunkOffset)));
         var moov = Box("moov", Trak("vide", "avc1", videoStbl), Trak("sbtl", format, subStbl));
         return ftyp.Concat(mdat).Concat(moov).ToArray();
