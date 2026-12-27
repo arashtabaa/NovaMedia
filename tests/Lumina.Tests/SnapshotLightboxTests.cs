@@ -67,8 +67,9 @@ public class SnapshotLightboxTests
             SnapshotLightboxLogic.OverlayNote(canReturn: false, sourceGone: false));
         Assert.Contains("moved or been deleted",
             SnapshotLightboxLogic.OverlayNote(canReturn: true, sourceGone: true));
-        // A stream moment knows its scene; it is not an import with an unknown one.
-        Assert.Contains("from a stream",
+        // A moment that knows its scene but not its file (stream, or a name read back on
+        // import) is not an anonymous import with an unknown scene.
+        Assert.Contains("knows its scene",
             SnapshotLightboxLogic.OverlayNote(canReturn: false, sourceGone: false, isStream: true));
     }
 

@@ -982,6 +982,42 @@ public static class Db
         return Convert.ToInt64(Cmd(c, "SELECT id FROM snapshots WHERE image_path=@i", ("@i", imagePath)).ExecuteScalar());
     }
 
+    /// <summary>
+    /// Records a picture found in the snapshot folder, with whatever its file name still knows.
+    /// Insert only: if a capture recorded the same path first (the gallery reconciled while the
+    /// shutter was still writing), the capture's facts win and this import changes nothing.
+    /// </summary>
+    public static bool AddImportedSnapshot(string imagePath, string? title, string? kind,
+        int? year, int? season, int? episode, double? positionSec,
+        long createdAt, int? width, int? height)
+    {
+        using var c = Open();
+        return Cmd(c, """
+            INSERT INTO snapshots(image_path,source_path,title,kind,year,season,episode,position_sec,duration_sec,dialogue,created_at,width,height)
+            VALUES(@i,NULL,@t,@k,@y,@se,@ep,@pos,NULL,NULL,@c,@w,@h)
+            ON CONFLICT(image_path) DO NOTHING
+            """,
+            ("@i", imagePath), ("@t", title), ("@k", kind), ("@y", year), ("@se", season),
+            ("@ep", episode), ("@pos", positionSec), ("@c", createdAt),
+            ("@w", width), ("@h", height)).ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>
+    /// Fills in an import row from its file name. Only a row that still knows nothing is
+    /// upgraded; a capture record for the same picture is never overwritten by a guess.
+    /// </summary>
+    public static bool UpgradeImportedSnapshot(long id, string title, string? kind,
+        int? year, int? season, int? episode, double? positionSec)
+    {
+        using var c = Open();
+        return Cmd(c, """
+            UPDATE snapshots SET title=@t, kind=@k, year=@y, season=@se, episode=@ep, position_sec=@pos
+            WHERE id=@i AND source_path IS NULL AND (title IS NULL OR TRIM(title)='')
+            """,
+            ("@i", id), ("@t", title), ("@k", kind), ("@y", year), ("@se", season),
+            ("@ep", episode), ("@pos", positionSec)).ExecuteNonQuery() > 0;
+    }
+
     public static void SetSnapshotFavorite(long id, bool on)
     {
         using var c = Open();

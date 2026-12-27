@@ -151,6 +151,45 @@ public class SnapshotNamingTests
     }
 
     [Fact]
+    public void ImportReadsBackNamesTheAppWrote()
+    {
+        // The default name, from another copy of the database: title, episode, date and
+        // scene time all come back, so the tile groups and reads like the moment it is.
+        Assert.True(SnapshotNaming.TryParseName(
+            @"C:\Pics\Harry Potter\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg", out var hp));
+        Assert.Equal("Harry Potter", hp.Title);
+        Assert.Equal(1, hp.Season);
+        Assert.Equal(1, hp.Episode);
+        Assert.Equal(14 * 60 + 11, hp.PositionSec);
+        Assert.Equal(new DateOnly(2026, 12, 27), hp.TakenDate);
+
+        // Movie with year, every scene-time format, and a collision suffix.
+        Assert.True(SnapshotNaming.TryParseName("Dune Part Two (2024) - 2026-12-27 - 1h24m10s (2).jpg", out var dune));
+        Assert.Equal(("Dune Part Two", 2024, 5050.0), (dune.Title, dune.Year, dune.PositionSec));
+        Assert.True(SnapshotNaming.TryParseName("Dune Part Two (2024) - 01-24-10.png", out var dash));
+        Assert.Equal(5050, dash.PositionSec);
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04 - 84m10s.jpg", out var minutes));
+        Assert.Equal(5050, minutes.PositionSec);
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04 - 2026-12-27 00-41-02.jpg", out var dateDash));
+        Assert.Equal(2462, dateDash.PositionSec);
+        // No scene time in the name: an episode tag or a year still vouches for it.
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04.jpg", out var bare));
+        Assert.Null(bare.PositionSec);
+        Assert.Equal(4, bare.Episode);
+
+        // Persian titles survive the round trip.
+        Assert.True(SnapshotNaming.TryParseName("فیلم زیبا - 2026-12-27 - 0h01m00s.jpg", out var fa));
+        Assert.Equal("فیلم زیبا", fa.Title);
+        Assert.Equal(60, fa.PositionSec);
+
+        // Names the app did not write stay anonymous imports.
+        Assert.False(SnapshotNaming.TryParseName("mpv-shot0005.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("Snapshot 0007.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("holiday photo.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("IMG_20261227.jpg", out _));
+    }
+
+    [Fact]
     public void FolderPerTitleAndSeason()
     {
         Assert.Equal(@"C:\Pics", SnapshotNaming.FolderFor(@"C:\Pics", "flat", "Dune Part Two", 2024, null));
@@ -320,7 +359,7 @@ public class SnapshotCaptureTests : IDisposable
         var found = SnapshotGalleryLogic.ScanFolderImages(_dir);
         Assert.Equal(3, found.Count);
         // And reconciliation imports the nested ones as unknown-origin moments.
-        var (imports, _) = SnapshotGalleryLogic.Reconcile(Array.Empty<Db.Snapshot>(), found);
+        var (imports, _, _) = SnapshotGalleryLogic.Reconcile(Array.Empty<Db.Snapshot>(), found);
         Assert.Equal(3, imports.Count);
     }
 
@@ -381,6 +420,36 @@ public class SnapshotDbTests : IDisposable
 
         Db.DeleteSnapshot(id);
         Assert.Single(Db.Snapshots());
+    }
+
+    [Fact]
+    public void ImportNeverClobbersACaptureAndCaptureUpgradesAnImport()
+    {
+        // Capture recorded first, reconciliation import arrives late: facts survive.
+        Db.AddSnapshot(@"C:\Pics\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+            @"C:\Shows\Harry.Potter.S01E01.mkv", "Harry Potter", "show",
+            null, 1, 1, 851, 3600, "یک جمله", 2000, 1920, 1080);
+        Assert.False(Db.AddImportedSnapshot(
+            @"C:\Pics\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+            "Harry Potter", "show", null, 1, 1, 851, 2000, 1920, 1080));
+        var captured = Db.Snapshots().Single();
+        Assert.True(captured.CanReturn);
+        Assert.Equal("یک جمله", captured.Dialogue);
+
+        // Import first (another copy's picture), capture later: the row upgrades in place
+        // and keeps its favorite mark.
+        Assert.True(Db.AddImportedSnapshot(@"C:\Pics\Dune Part Two (2024) - 01-24-10.jpg",
+            "Dune Part Two", "movie", 2024, null, null, 5050, 1000, 1920, 1080));
+        var imported = Db.Snapshots().Single(m => m.Title == "Dune Part Two");
+        Assert.False(imported.CanReturn); // scene known from the name, file unknown
+        Db.SetSnapshotFavorite(imported.Id, true);
+        Db.AddSnapshot(@"C:\Pics\Dune Part Two (2024) - 01-24-10.jpg",
+            @"C:\Films\Dune.mkv", "Dune Part Two", "movie",
+            2024, null, null, 5050, 9960, null, 1000, 1920, 1080);
+        var upgraded = Db.Snapshots().Single(m => m.Title == "Dune Part Two");
+        Assert.Equal(imported.Id, upgraded.Id);
+        Assert.True(upgraded.CanReturn);
+        Assert.True(upgraded.Favorite);
     }
 }
 
@@ -445,11 +514,30 @@ public class SnapshotGalleryLogicTests
     {
         var records = new[] { M(1, "A"), M(2, "B") };
         var folder = new[] { (@"C:\Pics\1.jpg", 100L), (@"C:\Pics\new.png", 200L), (@"C:\Pics\notes.txt", 300L) };
-        var (imports, visible) = SnapshotGalleryLogic.Reconcile(records, folder,
+        var (imports, visible, _) = SnapshotGalleryLogic.Reconcile(records, folder,
             imageExists: p => p.EndsWith("1.jpg"));
         Assert.Single(imports);
         Assert.Equal(@"C:\Pics\new.png", imports[0].Path);
         Assert.Single(visible);
+    }
+
+    [Fact]
+    public void ReconcileUpgradesOldAnonymousImportsFromTheirNames()
+    {
+        var records = new[]
+        {
+            new Db.Snapshot(1, @"C:\Pics\Harry Potter\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+                null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(2, @"C:\Pics\mpv-shot0005.jpg",
+                null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+            M(3, "Severance", season: 2, episode: 4, pos: 100), // a real capture: untouched
+        };
+        var (_, _, upgrades) = SnapshotGalleryLogic.Reconcile(records,
+            Array.Empty<(string, long)>(), imageExists: _ => true);
+        var upgrade = Assert.Single(upgrades);
+        Assert.Equal(1, upgrade.Id);
+        Assert.Equal("Harry Potter", upgrade.Parsed.Title);
+        Assert.Equal(851, upgrade.Parsed.PositionSec);
     }
 
     [Fact]

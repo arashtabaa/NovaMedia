@@ -129,13 +129,26 @@ public partial class SnapshotsPage : UserControl
                 var folderImages = missing
                     ? new List<(string, long)>()
                     : SnapshotGalleryLogic.ScanFolderImages(folder);
-                var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
+                var (imports, vis, upgrades) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
                 foreach (var (path, created) in imports)
                 {
                     var size = SnapshotImageInfo.SizeOf(path);
-                    Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+                    // A name this app wrote still knows its moment (title, episode, scene time),
+                    // even when the record lives in another copy of the database. The source
+                    // file is not in the name, so there is still no Play from here. Insert-only:
+                    // a capture that recorded the same path first keeps its real facts.
+                    SnapshotNaming.TryParseName(path, out var parsed);
+                    Db.AddImportedSnapshot(path, parsed?.Title,
+                        parsed?.Season != null || parsed?.Episode != null ? "show" : parsed != null ? "movie" : null,
+                        parsed?.Year, parsed?.Season, parsed?.Episode, parsed?.PositionSec,
+                        created, size?.Width, size?.Height);
                 }
-                if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
+                foreach (var (id, parsed) in upgrades)
+                    Db.UpgradeImportedSnapshot(id, parsed.Title,
+                        parsed.Season != null || parsed.Episode != null ? "show" : "movie",
+                        parsed.Year, parsed.Season, parsed.Episode, parsed.PositionSec);
+                if (imports.Count > 0 || upgrades.Count > 0)
+                    vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
                 return (vis, missing);
             });
             if (seq != _reloadSeq) return;

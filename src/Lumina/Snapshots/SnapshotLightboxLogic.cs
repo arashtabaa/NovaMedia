@@ -69,14 +69,15 @@ public static class SnapshotLightboxLogic
         return Math.Min(Math.Max(photoWidth, Math.Min(520, availableWidth)), availableWidth);
     }
 
-    /// <summary>The honest note when Play from here cannot work, or null when it can. A stream
-    /// moment knows its scene but has no file to return to; an import knows neither.</summary>
+    /// <summary>The honest note when Play from here cannot work, or null when it can. A moment
+    /// that knows its scene but has no file (a stream, or a name read back on import) says so;
+    /// an anonymous import knows neither.</summary>
     public static string? OverlayNote(bool canReturn, bool sourceGone, bool isStream = false) =>
         sourceGone
             ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
             : canReturn
                 ? null
                 : isStream
-                    ? "This moment came from a stream, so there is no file to go back to. Its scene time and dialogue are recorded above."
+                    ? "This moment knows its scene, shown above, but the file it came from is not recorded, so there is nowhere to go back to. Snapshots taken here record their file and get Play from here."
                     : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
 }

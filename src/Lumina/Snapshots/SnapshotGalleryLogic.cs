@@ -61,10 +61,13 @@ public static class SnapshotGalleryLogic
 
     /// <summary>
     /// Folder reconciliation: pictures in the folder with no record yet are imports to add (with their
-    /// file date), and records whose picture is gone drop out of view while their row waits in case the
-    /// file comes back.
+    /// file date), records whose picture is gone drop out of view while their row waits in case the
+    /// file comes back, and an old import row whose file name this app wrote is upgraded with the
+    /// moment the name still knows, so it is not stuck anonymous forever. A record that already
+    /// knows its title (a capture, a stream) is never touched here.
     /// </summary>
-    public static (List<(string Path, long CreatedAt)> Imports, List<Db.Snapshot> Visible) Reconcile(
+    public static (List<(string Path, long CreatedAt)> Imports, List<Db.Snapshot> Visible,
+        List<(long Id, ParsedSnapshotName Parsed)> Upgrades) Reconcile(
         IReadOnlyList<Db.Snapshot> records, IEnumerable<(string Path, long CreatedAt)> folderImages,
         Func<string, bool>? imageExists = null)
     {
@@ -74,7 +77,13 @@ public static class SnapshotGalleryLogic
             .Where(f => SnapshotCapture.IsImageFile(f.Path) && !known.Contains(Path.GetFullPath(f.Path)))
             .ToList();
         var visible = records.Where(r => imageExists(r.ImagePath)).ToList();
-        return (imports, visible);
+        var upgrades = records
+            .Where(r => string.IsNullOrWhiteSpace(r.Title) && string.IsNullOrWhiteSpace(r.SourcePath))
+            .Select(r => (r.Id, Ok: SnapshotNaming.TryParseName(r.ImagePath, out var p), Parsed: p))
+            .Where(x => x.Ok)
+            .Select(x => (x.Id, x.Parsed))
+            .ToList();
+        return (imports, visible, upgrades);
     }
 
     /// <summary>
