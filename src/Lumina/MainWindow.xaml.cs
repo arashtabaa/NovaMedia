@@ -3990,6 +3990,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             case "clear-history":
                 if (!ConfirmDialog.Ask(this, "Clear watch history?", "Every title goes back to unwatched and resume positions are forgotten. Your files stay.", "Clear")) break;
                 Db.ClearWatch();
+                Db.KvDelete(Lumina.Subtitles.DialogueSearchHistory.KvKey);
                 Refresh();
                 _settings?.Say("Watch history cleared");
                 break;
@@ -5322,33 +5323,91 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
 
-    /// <summary>Ctrl+F for dialogue: search the selected external subtitle's lines and jump to the one picked.</summary>
+    /// <summary>
+    /// Ctrl+F for dialogue: search the selected subtitle's lines and jump to the one picked.
+    /// Playback pauses while searching, so cancelling does not lose the place; afterwards it
+    /// resumes only if it was playing before.
+    /// </summary>
     async Task SearchDialogue(Mpv m)
     {
-        string? file;
-        bool hasTrack;
-        try { file = DialogueSearch.SelectedExternalFile(m, out hasTrack); }
-        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
-        if (file == null)
+        bool wasPlaying;
+        try
         {
-            m.ShowText(hasTrack
-                ? "Dialogue search needs an external subtitle file; this track is embedded in the video"
-                : "No subtitle is selected, so there is no dialogue to search", 4000);
+            wasPlaying = m.Get("pause") == "no";
+            if (wasPlaying) m.Set("pause", "yes");
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
+        try { await SearchDialoguePaused(m); }
+        finally
+        {
+            if (wasPlaying && _mpv == m)
+            {
+                try { m.Set("pause", "no"); }
+                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+            }
+        }
+    }
+
+    async Task SearchDialoguePaused(Mpv m)
+    {
+        DialogueSearch.SelectedSubtitle? selected;
+        try { selected = DialogueSearch.SelectedTrack(m); }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
+        if (selected == null)
+        {
+            m.ShowText("This video has no subtitles to search", 4000);
             return;
         }
-        List<DialogueSearch.Cue> cues;
-        try { cues = await Task.Run(() => DialogueSearch.ParseFile(file)); }
+        if (selected.ExternalFile == null && EmbeddedSubtitles.IsImageCodec(selected.Hints.Codec))
+        {
+            m.ShowText("That subtitle is image-based, so there is no text to search", 4000);
+            return;
+        }
+        if (selected.ExternalFile == null && selected.MediaPath == null)
+        {
+            m.ShowText("Dialogue search needs a local video file for embedded subtitles", 4000);
+            return;
+        }
+        var externalFile = selected.ExternalFile;
+        var mediaPath = selected.MediaPath;
+        var hints = selected.Hints;
+        // Frame-based MicroDVD .sub files time their cues in frames; the video knows the rate.
+        double? fps = double.TryParse(m.Get("container-fps"), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var rate) && rate > 0 ? rate : null;
+        List<DialogueSearch.Cue>? cues;
+        try
+        {
+            cues = await Task.Run(() => externalFile is { } file
+                ? DialogueSearch.ParseFile(file, fps)
+                : DialogueSearch.LoadEmbedded(mediaPath!, hints));
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            if (_mpv == m) m.ShowText("That subtitle file could not be read", 3500);
+            if (_mpv == m) m.ShowText("That subtitle could not be read", 3500);
             return;
         }
         if (_mpv != m) return;
-        if (cues.Count == 0) { m.ShowText("No dialogue lines found in that subtitle file", 3500); return; }
-        if (DialogueSearchDialog.Show(this, cues, Path.GetFileName(file)) is not { } cue || _mpv != m) return;
+        if (cues == null)
+        {
+            m.ShowText("Dialogue search cannot read this embedded subtitle yet", 4000);
+            return;
+        }
+        if (cues.Count == 0) { m.ShowText("No dialogue lines found in that subtitle", 3500); return; }
+        var subtitleName = selected.ExternalFile is { } external
+            ? Path.GetFileName(external)
+            : selected.Hints.Title ?? selected.Hints.Lang ?? "Embedded subtitle";
+        // Nothing was selected, so say which track was searched instead of pretending otherwise.
+        if (selected.AutoPicked) subtitleName += " (auto-picked)";
+        if (DialogueSearchDialog.Show(this, cues, subtitleName) is not { } cue || _mpv != m) return;
         try
         {
-            m.Command("seek", cue.Start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
+            // Land a second before the line so its first word is not clipped. A positive
+            // sub-delay shows subtitles later, so the line is spoken at cue.Start + sub-delay
+            // in video time; honour the delay the user dialled in.
+            var subDelay = double.TryParse(m.Get("sub-delay"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 0;
+            var target = Math.Max(0, cue.Start + subDelay - 1.0);
+            m.Command("seek", target.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
             m.ShowText(Timecode.Format(cue.Start) + "  " + cue.Text, 3000);
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }

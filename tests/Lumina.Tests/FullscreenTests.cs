@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Shell;
 using Lumina.Player;
 using Xunit;
 
@@ -64,6 +65,32 @@ public class FullscreenTests
             Assert.Equal(ResizeMode.CanResize, w.ResizeMode);
             Assert.Equal(Visibility.Visible, chrome.Visibility);
             Assert.Equal(WindowState.Normal, w.WindowState);
+            w.Close();
+        });
+    }
+
+    [Fact]
+    public void FullscreenRemovesTheResizeBorderAndExitRestoresIt()
+    {
+        OnSta(() =>
+        {
+            // The custom chrome's invisible resize border survives ResizeMode.NoResize, so without this the
+            // screen edges show resize arrows in fullscreen and the idle cursor cannot hide there.
+            var w = new Window { Left = 120, Top = 90, Width = 700, Height = 450, Content = new Grid() };
+            var windowChrome = new WindowChrome { ResizeBorderThickness = new Thickness(6), CaptionHeight = 32 };
+            WindowChrome.SetWindowChrome(w, windowChrome);
+            w.Show();
+            var fs = new Fullscreen(w);
+
+            fs.Enter();
+            Assert.Equal(new Thickness(0), windowChrome.ResizeBorderThickness);
+            Assert.Equal(0, windowChrome.CaptionHeight);
+            Assert.Equal(ResizeMode.NoResize, w.ResizeMode);
+
+            fs.Exit();
+            Assert.Equal(new Thickness(6), windowChrome.ResizeBorderThickness);
+            Assert.Equal(32, windowChrome.CaptionHeight);
+            Assert.Equal(ResizeMode.CanResize, w.ResizeMode);   // windowed resizing is back, untouched
             w.Close();
         });
     }
