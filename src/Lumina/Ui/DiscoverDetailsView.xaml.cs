@@ -36,48 +36,128 @@ public partial class DiscoverDetailsView : UserControl
         InitializeComponent();
     }
 
+    /// <summary>Silently warms detail metadata, backdrop, and logo in cache so opening a poster feels instant.</summary>
+    public static void PrefetchItem(CatalogItem item)
+    {
+        if (item == null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var bgTask = !string.IsNullOrWhiteSpace(item.BackdropUrl)
+                    ? DiscoverImageCache.Default.GetOrDownloadAsync(item.BackdropUrl)
+                    : Task.FromResult<string?>(null);
+                var detail = await CatalogService.LoadDetailAsync(item).ConfigureAwait(false);
+                if (detail?.LogoUrl is { Length: > 0 } logoUrl)
+                    _ = DiscoverImageCache.Default.GetOrDownloadAsync(logoUrl);
+                await bgTask.ConfigureAwait(false);
+            }
+            catch { }
+        });
+    }
+
     public async Task ShowAsync(CatalogItem item)
     {
         CancelAll();
+        bool isNewTitle = _seedItem?.Key != item.Key;
         _seedItem = item;
         _detail = null;
         _localMatch = null;
         SmoothScroll.SnapTo(Scroller, 0);
 
-        // Show immediate preview from the clicked card while full details load.
-        PopulateHeader(item, null);
+        if (isNewTitle)
+        {
+            PosterImg.Source = null;
+            PosterImg.Tag = null;
+            BackdropImg.Source = null;
+            BackdropImg.Tag = null;
+            LogoImg.Source = null;
+            LogoImg.Tag = null;
+            TitleText.Visibility = Visibility.Hidden;
+            LogoImg.Visibility = Visibility.Collapsed;
+            TaglineText.Visibility = Visibility.Hidden;
+            GenresLine.Visibility = Visibility.Hidden;
+            MetaLineHost.Children.Clear();
+            OverviewText.Text = "";
+            TrailerBtn.Visibility = Visibility.Collapsed;
+            PlayLocalBtn.Visibility = Visibility.Collapsed;
+            EpisodesToggleBtn.Visibility = Visibility.Collapsed;
+            CastToggleBtn.Visibility = Visibility.Collapsed;
+        }
+
+        // Start poster immediately (cached from Discover card) — zero blank flash.
+        if (!string.IsNullOrWhiteSpace(item.LocalPosterPath) && File.Exists(item.LocalPosterPath))
+        {
+            ApplyBitmap(PosterImg, item.LocalPosterPath, 440, () => PosterFallback.Visibility = Visibility.Collapsed);
+            PosterImg.Tag = item.PosterUrl;
+        }
+        else
+        {
+            PosterFallback.Text = item.Title;
+            PosterFallback.Visibility = Visibility.Visible;
+            LoadImageInto(PosterImg, item.PosterUrl, 440, () => PosterFallback.Visibility = Visibility.Collapsed, clearPrevious: false);
+        }
+
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        // Start Backdrop download RIGHT NOW in parallel with detail metadata (don't wait 400ms to start it!).
+        if (!string.IsNullOrWhiteSpace(item.BackdropUrl))
+        {
+            LoadImageInto(BackdropImg, item.BackdropUrl, 1280, clearPrevious: false);
+        }
+
+        // Hide right column until metadata + logo are ready so everything appears together in ONE cohesive frame.
+        InfoColumnFade(0);
         LoadingView.Visibility = Visibility.Visible;
         ErrorView.Visibility = Visibility.Collapsed;
         ContentHost.Visibility = Visibility.Visible;
         _castExpanded = false;
         _episodesExpanded = false;
-        CastToggleBtn.Visibility = Visibility.Collapsed;
         CastDrawer.Visibility = Visibility.Collapsed;
-        EpisodesToggleBtn.Visibility = Visibility.Collapsed;
         SeasonsSection.Visibility = Visibility.Collapsed;
         SeasonTabs.Children.Clear();
         EpisodesList.ItemsSource = null;
-
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
 
         try
         {
             var detail = await CatalogService.LoadDetailAsync(item, ct);
             if (ct.IsCancellationRequested) return;
-            LoadingView.Visibility = Visibility.Collapsed;
             if (detail == null)
             {
+                LoadingView.Visibility = Visibility.Collapsed;
                 ErrorText.Text = "Could not load details for this title.";
                 ErrorView.Visibility = Visibility.Visible;
                 return;
             }
+
+            // If this title has a logo, wait briefly (up to 1.2s) for it so logo + tagline + buttons reveal together with ZERO pop-in.
+            string? logoPath = null;
+            if (!string.IsNullOrWhiteSpace(detail.LogoUrl))
+            {
+                logoPath = DiscoverImageCache.Default.TryGetExisting(detail.LogoUrl);
+                if (logoPath == null)
+                {
+                    try
+                    {
+                        using var logoCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        logoCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
+                        logoPath = await DiscoverImageCache.Default.GetOrDownloadAsync(detail.LogoUrl, logoCts.Token);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                }
+            }
+            if (ct.IsCancellationRequested) return;
+
             _detail = detail;
             _localMatch = CatalogService.FindLocalMatch(detail.Item);
-            PopulateHeader(detail.Item, detail);
+            PopulateHeader(detail.Item, detail, logoPath);
             PopulateCast(detail.Cast, ct);
-            await PopulateSeasonsAsync(detail, ct);
-            if (!ct.IsCancellationRequested && Window.GetWindow(this) is { } w && FocusMode.GetKeyboard(w))
+            _ = PopulateSeasonsAsync(detail, ct); // episodes are collapsed by default — don't delay hero reveal!
+
+            LoadingView.Visibility = Visibility.Collapsed;
+            InfoColumnFade(1, animate: true);
+            if (Window.GetWindow(this) is { } w && FocusMode.GetKeyboard(w))
             {
                 _ = Dispatcher.BeginInvoke(FocusPrimaryAction, DispatcherPriority.Loaded);
             }
@@ -300,7 +380,7 @@ public partial class DiscoverDetailsView : UserControl
         _epCts = null;
     }
 
-    void PopulateHeader(CatalogItem item, CatalogDetail? detail)
+    void PopulateHeader(CatalogItem item, CatalogDetail? detail, string? readyLogoPath = null)
     {
         TitleText.Text = item.Title;
         PosterFallback.Text = item.Title;
@@ -375,11 +455,22 @@ public partial class DiscoverDetailsView : UserControl
         NotInLibraryNotice.Visibility = _localMatch == null ? Visibility.Visible : Visibility.Collapsed;
         TrailerBtn.Visibility = !string.IsNullOrWhiteSpace(detail?.TrailerKey) ? Visibility.Visible : Visibility.Collapsed;
 
-        LoadImageInto(PosterImg, item.PosterUrl, 440, () => PosterFallback.Visibility = Visibility.Collapsed);
-        LoadImageInto(BackdropImg, item.BackdropUrl ?? item.PosterUrl, 1280);
-        if (detail == null)
+        // Upgrade poster/backdrop cleanly in place WITHOUT clearing the already-visible cached poster.
+        LoadImageInto(PosterImg, item.PosterUrl, 440, () => PosterFallback.Visibility = Visibility.Collapsed, clearPrevious: false);
+        LoadImageInto(BackdropImg, item.BackdropUrl ?? item.PosterUrl, 1280, clearPrevious: false);
+        if (readyLogoPath != null && File.Exists(readyLogoPath))
         {
-            // Wait until detail metadata arrives before showing plain TitleText, so titles with a logo never flash plain text first.
+            TitleText.Visibility = Visibility.Hidden;
+            LogoImg.Visibility = Visibility.Visible;
+            ApplyBitmap(LogoImg, readyLogoPath, 420, null, onFailed: () =>
+            {
+                LogoImg.Visibility = Visibility.Collapsed;
+                TitleText.Visibility = Visibility.Visible;
+            });
+            LogoImg.Tag = detail?.LogoUrl;
+        }
+        else if (detail == null)
+        {
             TitleText.Visibility = Visibility.Hidden;
             LogoImg.Visibility = Visibility.Collapsed;
             LogoImg.Source = null;
@@ -392,7 +483,7 @@ public partial class DiscoverDetailsView : UserControl
             {
                 LogoImg.Visibility = Visibility.Collapsed;
                 TitleText.Visibility = Visibility.Visible;
-            });
+            }, clearPrevious: false);
         }
         else
         {
@@ -636,14 +727,49 @@ public partial class DiscoverDetailsView : UserControl
         }, ct);
     }
 
-    void LoadImageInto(Image target, string? url, int decodeWidth, Action? onLoaded = null, Action? onFailed = null)
+    void InfoColumnFade(double to, bool animate = false)
     {
-        target.Source = null;
-        if (string.IsNullOrWhiteSpace(url)) { onFailed?.Invoke(); return; }
+        if (FindName("MetaLineHost") is FrameworkElement meta && meta.Parent is FrameworkElement infoCol)
+        {
+            if (!animate || !SystemParameters.ClientAreaAnimation)
+            {
+                infoCol.BeginAnimation(OpacityProperty, null);
+                infoCol.Opacity = to;
+            }
+            else
+            {
+                infoCol.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(infoCol.Opacity, to, TimeSpan.FromMilliseconds(180))
+                {
+                    EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+                });
+            }
+        }
+    }
+
+    void LoadImageInto(Image target, string? url, int decodeWidth, Action? onLoaded = null, Action? onFailed = null, bool clearPrevious = true)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            if (clearPrevious) { target.Source = null; target.Tag = null; }
+            onFailed?.Invoke();
+            return;
+        }
+        // If this exact URL is already shown, do nothing (zero flicker!).
+        if (target.Source != null && string.Equals(target.Tag as string, url, StringComparison.Ordinal))
+        {
+            onLoaded?.Invoke();
+            return;
+        }
+        if (clearPrevious)
+        {
+            target.Source = null;
+            target.Tag = null;
+        }
         var existing = DiscoverImageCache.Default.TryGetExisting(url);
         if (existing != null)
         {
             ApplyBitmap(target, existing, decodeWidth, onLoaded, onFailed);
+            target.Tag = url;
             return;
         }
         var ct = _cts?.Token ?? CancellationToken.None;
@@ -653,7 +779,11 @@ public partial class DiscoverDetailsView : UserControl
             if (ct.IsCancellationRequested) return;
             if (path != null)
             {
-                _ = Dispatcher.BeginInvoke(() => ApplyBitmap(target, path, decodeWidth, onLoaded, onFailed), DispatcherPriority.Background);
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    ApplyBitmap(target, path, decodeWidth, onLoaded, onFailed);
+                    target.Tag = url;
+                }, DispatcherPriority.Background);
             }
             else if (onFailed != null)
             {

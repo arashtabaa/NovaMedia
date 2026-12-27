@@ -506,4 +506,57 @@ public class DiscoverTests : IDisposable
         Assert.Equal(FallbackReason.ServiceError, home.FallbackReason);
         Assert.Equal(1, tmdb.Hits); // probe failed fast instead of firing 8 parallel requests!
     }
+
+    [Fact]
+    public async Task WarmUpHomeAsync_WarmsFirst3RowsAndCoalescesConcurrentLoads()
+    {
+        var fetched = new System.Collections.Concurrent.ConcurrentBag<string>();
+        using var imgServer = new LocalServer(req =>
+        {
+            fetched.Add(req.Url!.AbsolutePath);
+            return (200, "image/jpeg", FakeJpeg(1024));
+        });
+
+        using var cine = new LocalServer(req =>
+        {
+            var p = req.Url!.AbsolutePath;
+            if (p.EndsWith("/manifest.json"))
+                return (200, "application/json", Json("""{"catalogs":[]}"""));
+            if (p.Contains("/catalog/movie/top.json"))
+                return (200, "application/json", Json($$"""{"metas":[{"id":"tt1","name":"M1","poster":"{{imgServer.BaseUrl}}r1_1.jpg"},{"id":"tt2","name":"M2","poster":"{{imgServer.BaseUrl}}r1_2.jpg"}]}"""));
+            if (p.Contains("/catalog/series/top.json"))
+                return (200, "application/json", Json($$"""{"metas":[{"id":"tt3","name":"S1","poster":"{{imgServer.BaseUrl}}r2_1.jpg"}]}"""));
+            if (p.Contains("/catalog/movie/imdbRating.json"))
+                return (200, "application/json", Json($$"""{"metas":[{"id":"tt4","name":"F1","poster":"{{imgServer.BaseUrl}}r3_1.jpg"}]}"""));
+            if (p.Contains("/catalog/series/imdbRating.json"))
+                return (200, "application/json", Json($$"""{"metas":[{"id":"tt5","name":"FS1","poster":"{{imgServer.BaseUrl}}r4_1.jpg"}]}"""));
+            return (404, "application/json", Json("{}"));
+        });
+
+        Environment.SetEnvironmentVariable("LUMINA_CINEMETA_API", cine.BaseUrl);
+        File.WriteAllText(_cfgPath, "{}");
+
+        var cache = new DiscoverImageCache(_discArtDir, maxBytes: 1024 * 1024, allowLocalHttpForTests: true);
+
+        // Warm up first 3 rows, up to 8 posters each.
+        await CatalogService.WarmUpHomeAsync(rows: 3, perRow: 8, imageCache: cache);
+
+        // Rows 1, 2, and 3 warmed; row 4 NOT warmed!
+        Assert.Contains("/r1_1.jpg", fetched);
+        Assert.Contains("/r1_2.jpg", fetched);
+        Assert.Contains("/r2_1.jpg", fetched);
+        Assert.Contains("/r3_1.jpg", fetched);
+        Assert.DoesNotContain("/r4_1.jpg", fetched);
+
+        // Second call is a no-op (runs at most once per session).
+        int countAfterFirst = fetched.Count;
+        await CatalogService.WarmUpHomeAsync(rows: 3, perRow: 8, imageCache: cache);
+        Assert.Equal(countAfterFirst, fetched.Count);
+
+        // Subsequent LoadHomeAsync hits the warmed MemoryCache instantly with zero extra HTTP hits.
+        int cineHitsBefore = cine.Hits;
+        var home = await CatalogService.LoadHomeAsync();
+        Assert.Equal(4, home.Rows.Count);
+        Assert.Equal(cineHitsBefore, cine.Hits);
+    }
 }

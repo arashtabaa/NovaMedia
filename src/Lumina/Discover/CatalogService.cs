@@ -22,6 +22,9 @@ public static class CatalogService
     static readonly TimeSpan ListCacheTtl = TimeSpan.FromMinutes(10);
     static readonly TimeSpan DetailCacheTtl = TimeSpan.FromMinutes(30);
     static readonly ConcurrentDictionary<string, (DateTime ExpiresUtc, object Value)> MemoryCache = new(StringComparer.Ordinal);
+    static int _warmUpStarted;
+    static Task<CatalogHome>? _inflightHomeLoad;
+    static readonly object HomeFlightGate = new();
 
     public static void ResetStateForTests()
     {
@@ -31,7 +34,77 @@ public static class CatalogService
             _lastFallbackReason = FallbackReason.None;
             _lastTmdbKey = null;
         }
+        lock (HomeFlightGate) _inflightHomeLoad = null;
+        Interlocked.Exchange(ref _warmUpStarted, 0);
         MemoryCache.Clear();
+    }
+
+    /// <summary>
+    /// Pure async background warm-up: loads the Discover home catalog, caches the first <paramref name="perRow"/>
+    /// posters of the first <paramref name="rows"/> visible rows on disk, and assigns <see cref="CatalogItem.LocalPosterPath"/>.
+    /// Optional <paramref name="onPosterCached"/> lets the UI layer pre-decode the frozen bitmap off-thread during startup.
+    /// Runs at most once per session unless <see cref="ResetStateForTests"/> is called.
+    /// </summary>
+    public static async Task WarmUpHomeAsync(
+        int rows = 3,
+        int perRow = 8,
+        DiscoverImageCache? imageCache = null,
+        Action<string>? onPosterCached = null,
+        CancellationToken ct = default)
+    {
+        if (Interlocked.Exchange(ref _warmUpStarted, 1) != 0) return;
+        try
+        {
+            // Short yield so the intro video starts its first frame cleanly before any network I/O runs.
+            await Task.Delay(250, ct).ConfigureAwait(false);
+            var home = await LoadHomeAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) return;
+
+            var cache = imageCache ?? DiscoverImageCache.Default;
+            var itemsByUrl = home.Rows
+                .Take(Math.Max(0, rows))
+                .SelectMany(r => r.Items.Take(Math.Max(0, perRow)))
+                .Where(i => !string.IsNullOrWhiteSpace(i.PosterUrl))
+                .GroupBy(i => i.PosterUrl!, StringComparer.Ordinal)
+                .ToList();
+
+            if (itemsByUrl.Count == 0) return;
+
+            using var gate = new SemaphoreSlim(3, 3);
+            var tasks = itemsByUrl.Select(async group =>
+            {
+                var url = group.Key;
+                try
+                {
+                    await gate.WaitAsync(ct).ConfigureAwait(false);
+                    string? path;
+                    try
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        path = await cache.GetOrDownloadAsync(url, ct).ConfigureAwait(false);
+                    }
+                    finally { gate.Release(); }
+
+                    if (string.IsNullOrWhiteSpace(path) || ct.IsCancellationRequested) return;
+                    // Pre-decode on worker thread BEFORE setting LocalPosterPath so the very first render hits RAM cache.
+                    if (onPosterCached != null)
+                    {
+                        try { onPosterCached(path); } catch { }
+                    }
+                    foreach (var item in group)
+                    {
+                        if (item.LocalPosterPath != path) item.LocalPosterPath = path;
+                    }
+                }
+                catch (OperationCanceledException) { }
+            });
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            // Silent warm-up must never surface errors or interfere with startup/intro.
+        }
     }
 
     /// <summary>Clears any active TMDB fallback cooldown so the next request probes TMDB immediately.</summary>
@@ -163,6 +236,47 @@ public static class CatalogService
 
     public static async Task<CatalogHome> LoadHomeAsync(CancellationToken ct = default)
     {
+        // Single-flight coalescing: if silent warm-up is already fetching home, share the same task (zero duplicate API calls).
+        Task<CatalogHome> shared;
+        lock (HomeFlightGate)
+        {
+            if (_inflightHomeLoad is { IsCompleted: false } existing)
+            {
+                shared = existing;
+            }
+            else
+            {
+                shared = LoadHomeCoreAsync(CancellationToken.None);
+                _inflightHomeLoad = shared;
+                _ = shared.ContinueWith(_ =>
+                {
+                    lock (HomeFlightGate)
+                    {
+                        if (ReferenceEquals(_inflightHomeLoad, shared)) _inflightHomeLoad = null;
+                    }
+                }, TaskScheduler.Default);
+            }
+        }
+        return ct.CanBeCanceled ? await shared.WaitAsync(ct).ConfigureAwait(false) : await shared.ConfigureAwait(false);
+    }
+
+    /// <summary>Returns true if the current source's home catalog is already warm in MemoryCache (zero network, zero blocking).</summary>
+    public static bool TryGetCachedHome(out CatalogHome home)
+    {
+        var (source, reason, _) = GetCurrentSourceState();
+        var lang = MetadataLanguage.Current;
+        var cacheKey = source == CatalogSource.Tmdb ? $"home:tmdb:{lang}" : "home:cinemeta";
+        if (TryGetCache<CatalogHome>(cacheKey, out var cached))
+        {
+            home = source == CatalogSource.Cinemeta ? cached with { FallbackReason = reason } : cached;
+            return true;
+        }
+        home = default!;
+        return false;
+    }
+
+    static async Task<CatalogHome> LoadHomeCoreAsync(CancellationToken ct)
+    {
         var (source, reason, _) = GetCurrentSourceState();
         var lang = MetadataLanguage.Current;
 
@@ -171,7 +285,7 @@ public static class CatalogService
             var cacheKey = $"home:tmdb:{lang}";
             if (TryGetCache<CatalogHome>(cacheKey, out var cached))
             {
-                MarkInLibrary(cached.Rows.SelectMany(r => r.Items));
+                await Task.Run(() => MarkInLibrary(cached.Rows.SelectMany(r => r.Items)), ct).ConfigureAwait(false);
                 return cached;
             }
             try
@@ -225,7 +339,7 @@ public static class CatalogService
         var cacheKey = "home:cinemeta";
         if (TryGetCache<CatalogHome>(cacheKey, out var cached))
         {
-            MarkInLibrary(cached.Rows.SelectMany(r => r.Items));
+            await Task.Run(() => MarkInLibrary(cached.Rows.SelectMany(r => r.Items)), ct).ConfigureAwait(false);
             return cached with { FallbackReason = reason };
         }
 
@@ -487,6 +601,17 @@ public static class CatalogService
     {
         try { return Db.FindLocalEntry(item.Kind, item.TmdbId, item.ImdbId, item.Title, item.Year); }
         catch { return null; }
+    }
+
+    /// <summary>Refreshes <see cref="CatalogItem.InLibrary"/> badges on a background thread without blocking UI rendering.</summary>
+    public static Task RefreshInLibraryAsync(IEnumerable<CatalogItem> items, CancellationToken ct = default)
+    {
+        var snapshot = items.ToList();
+        return Task.Run(() =>
+        {
+            if (ct.IsCancellationRequested || snapshot.Count == 0) return;
+            MarkInLibrary(snapshot);
+        }, ct);
     }
 
     static bool IsInLibrary(CatalogItem item) => FindLocalMatch(item) != null;

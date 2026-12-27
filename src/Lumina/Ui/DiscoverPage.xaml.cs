@@ -18,6 +18,8 @@ public partial class DiscoverPage : UserControl
     public event Action? ClearHeaderSearchRequested;
 
     readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    readonly DispatcherTimer _prefetchTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    CatalogItem? _prefetchCandidate;
     CancellationTokenSource? _loadCts;
     CancellationTokenSource? _imageCts;
 
@@ -29,6 +31,11 @@ public partial class DiscoverPage : UserControl
     bool _loadedOnce;
     bool _focusFirstAfterLoad;
     bool _pendingGenreApply;
+    string? _lastOpenedKey;
+    string? _lastOpenedRowKey;
+    int _lastOpenedIndex = -1;
+    bool _lastOpenedWasGrid;
+    double _lastOpenedScroll;
 
     string _searchQuery = "";
     string _kindFilter = "all"; // all | movie | show
@@ -36,9 +43,12 @@ public partial class DiscoverPage : UserControl
     string? _activeRowKey;
     string? _activeRowKind;
     string? _activeRowTitle;
+    double _homeScrollBeforeRow;
+    string? _homeRowKeyBeforeRow;
     int _currentPage = 1;
     bool _hasMore;
     bool _lastLoadWasAppend;
+    int _renderVersion;
     CatalogSource? _gridSource;
 
     readonly ObservableCollection<CatalogItem> _gridItems = new();
@@ -57,6 +67,19 @@ public partial class DiscoverPage : UserControl
             _searchTimer.Stop();
             await ExecuteGridQueryAsync(reset: true, focusFirst: false);
         };
+        _prefetchTimer.Tick += (_, _) =>
+        {
+            _prefetchTimer.Stop();
+            if (_prefetchCandidate is { } item) DiscoverDetailsView.PrefetchItem(item);
+        };
+    }
+
+    void SchedulePrefetch(CatalogItem? item)
+    {
+        if (item == null) return;
+        _prefetchCandidate = item;
+        _prefetchTimer.Stop();
+        _prefetchTimer.Start();
     }
 
     public ScrollViewer ScrollHost => Scroller;
@@ -83,6 +106,86 @@ public partial class DiscoverPage : UserControl
     public bool HasResults =>
         (GridHost.Visibility == Visibility.Visible && _gridItems.Count > 0) ||
         (ShelvesHost.Visibility == Visibility.Visible && ShelvesHost.Children.OfType<Shelf>().Any(s => s.IsVisible && s.List.Items.Count > 0));
+
+    public bool IsInRowView => _activeRowKey != null;
+
+    /// <summary>Opens the main Discover home shelves (resets any ALL row, search, or genre filter and scrolls to top).</summary>
+    public async Task OpenHomeAsync(bool focusFirst = false)
+    {
+        bool hadState = IsGridMode || _kindFilter != "all";
+        if (hadState)
+        {
+            _suppressGenreChange = true;
+            try
+            {
+                _searchQuery = "";
+                _selectedGenre = null;
+                _activeRowKey = null;
+                _activeRowKind = null;
+                _activeRowTitle = null;
+                _gridSource = null;
+                _lastLoadWasAppend = false;
+                _kindFilter = "all";
+                KindAll.IsChecked = true;
+                if (GenreBox.Items.Count > 0) GenreBox.SelectedIndex = 0;
+            }
+            finally { _suppressGenreChange = false; }
+            _searchTimer.Stop();
+            ClearHeaderSearchRequested?.Invoke();
+        }
+
+        if (!_loadedOnce || _home == null)
+        {
+            _focusFirstAfterLoad = focusFirst;
+            await LoadHomeAsync();
+            return;
+        }
+
+        if (hadState || ShelvesHost.Visibility != Visibility.Visible || ShelvesHost.Children.Count == 0)
+        {
+            RenderShelves(_home);
+            ShowState(shelves: true);
+        }
+        SmoothScroll.SnapTo(Scroller, 0);
+        if (focusFirst)
+            _ = Dispatcher.BeginInvoke(() => FocusFirstPoster(), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>Returns from a shelf's ALL grid view back to the Discover home shelves, restoring scroll position.</summary>
+    public Task ReturnFromRowViewAsync(bool focusBack = false)
+    {
+        _activeRowKey = null;
+        _activeRowKind = null;
+        _activeRowTitle = null;
+        _gridSource = null;
+        _lastLoadWasAppend = false;
+        _searchTimer.Stop();
+
+        if (_home == null)
+        {
+            _focusFirstAfterLoad = focusBack;
+            return LoadHomeAsync();
+        }
+
+        // Reuse the existing ShelvesHost so horizontal scroll offsets (already sitting on ALL) are preserved with zero jump!
+        if (ShelvesHost.Children.Count == 0)
+            RenderShelves(_home, immediateAll: _homeScrollBeforeRow > 4);
+        ShowState(shelves: true);
+        UpdateLayout();
+        SmoothScroll.SnapTo(Scroller, _homeScrollBeforeRow);
+        if (focusBack)
+        {
+            var rowKey = _homeRowKeyBeforeRow;
+            var shelf = rowKey == null
+                ? null
+                : ShelvesHost.Children.OfType<Shelf>().FirstOrDefault(s => s.IsVisible && string.Equals(s.Tag as string, rowKey, StringComparison.Ordinal));
+            if (shelf != null && shelf.List.Items.Count > 0)
+                FocusListItem(shelf.List, shelf.List.Items.Count - 1, scroll: false);
+            else
+                FocusFirstPoster();
+        }
+        return Task.CompletedTask;
+    }
 
     /// <summary>Ensures Discover has loaded fresh content when navigated to.</summary>
     public async Task ActivateAsync(bool focusFirst = false)
@@ -128,13 +231,88 @@ public partial class DiscoverPage : UserControl
     public void Deactivate()
     {
         _searchTimer.Stop();
+        _prefetchTimer.Stop();
         CancelLoads();
     }
 
     public void FocusInitial()
     {
-        if (!FocusFirstPoster())
+        if (!FocusCurrentOrFirstPoster())
             KindAll.Focus();
+    }
+
+    void RememberOpenedItem(CatalogItem item, string? rowKey, int index, bool isGrid)
+    {
+        _lastOpenedKey = item.Key;
+        _lastOpenedRowKey = rowKey;
+        _lastOpenedIndex = index;
+        _lastOpenedWasGrid = isGrid;
+        _lastOpenedScroll = Scroller.VerticalOffset;
+    }
+
+    /// <summary>Restores exact scroll position, row, and keyboard focus to the exact poster the user opened before entering DiscoverDetails.</summary>
+    public bool RestoreLastOpenedFocus()
+    {
+        UpdateLayout();
+        if (_lastOpenedKey == null) return FocusFirstPoster();
+
+        SmoothScroll.SnapTo(Scroller, _lastOpenedScroll);
+
+        if (_lastOpenedWasGrid && GridHost.Visibility == Visibility.Visible)
+        {
+            if (_lastOpenedIndex >= 0 && _lastOpenedIndex < ResultsList.Items.Count &&
+                ResultsList.Items[_lastOpenedIndex] is CatalogItem direct && direct.Key == _lastOpenedKey)
+                return FocusListItem(ResultsList, _lastOpenedIndex, scroll: false);
+
+            for (int i = 0; i < ResultsList.Items.Count; i++)
+            {
+                if (ResultsList.Items[i] is CatalogItem ci && ci.Key == _lastOpenedKey)
+                    return FocusListItem(ResultsList, i, scroll: false);
+            }
+            return FocusFirstPoster();
+        }
+
+        if (!_lastOpenedWasGrid && ShelvesHost.Visibility == Visibility.Visible)
+        {
+            // Match the exact originating shelf first so duplicate titles in multiple rows never jump to the wrong row.
+            var targetShelf = ShelvesHost.Children.OfType<Shelf>()
+                .FirstOrDefault(s => s.IsVisible && string.Equals(s.Tag as string, _lastOpenedRowKey, StringComparison.Ordinal));
+            if (targetShelf != null)
+            {
+                if (_lastOpenedIndex >= 0 && _lastOpenedIndex < targetShelf.List.Items.Count &&
+                    targetShelf.List.Items[_lastOpenedIndex] is CatalogItem direct && direct.Key == _lastOpenedKey)
+                    return FocusListItem(targetShelf.List, _lastOpenedIndex, scroll: false);
+
+                for (int i = 0; i < targetShelf.List.Items.Count; i++)
+                {
+                    if (targetShelf.List.Items[i] is CatalogItem ci && ci.Key == _lastOpenedKey)
+                        return FocusListItem(targetShelf.List, i, scroll: false);
+                }
+            }
+        }
+
+        return FocusFirstPoster();
+    }
+
+    /// <summary>Returns focus to the previously selected poster in the first visible shelf (or results grid), falling back to index 0.</summary>
+    bool FocusCurrentOrFirstPoster()
+    {
+        UpdateLayout();
+        if (GridHost.Visibility == Visibility.Visible && _gridItems.Count > 0)
+        {
+            int idx = ResultsList.SelectedIndex >= 0 ? ResultsList.SelectedIndex : 0;
+            return FocusListItem(ResultsList, idx);
+        }
+        if (ShelvesHost.Visibility == Visibility.Visible)
+        {
+            var firstShelf = ShelvesHost.Children.OfType<Shelf>().FirstOrDefault(s => s.IsVisible && s.List.Items.Count > 0);
+            if (firstShelf != null)
+            {
+                int idx = firstShelf.List.SelectedIndex >= 0 ? firstShelf.List.SelectedIndex : 0;
+                return FocusListItem(firstShelf.List, idx);
+            }
+        }
+        return false;
     }
 
     /// <summary>Focuses the first visible poster card (either in the first shelf or in the results grid).</summary>
@@ -176,12 +354,17 @@ public partial class DiscoverPage : UserControl
             }
             if (key == Key.Left)
             {
+                if (idx == 0 && GridBackBtn.Visibility == Visibility.Visible)
+                {
+                    GridBackBtn.Focus();
+                    return true;
+                }
                 controls[Math.Max(idx - 1, 0)].Focus();
                 return true;
             }
             if (key == Key.Down)
             {
-                if (FocusFirstPoster()) return true;
+                if (FocusCurrentOrFirstPoster()) return true;
                 return false;
             }
             if (key == Key.Up)
@@ -289,18 +472,19 @@ public partial class DiscoverPage : UserControl
         active.Focus();
     }
 
-    bool FocusListItem(ListBox list, int index)
+    bool FocusListItem(ListBox list, int index, bool scroll = true)
     {
         if (list.Items.Count == 0) return false;
         index = Math.Clamp(index, 0, list.Items.Count - 1);
         list.SelectedIndex = index;
+        if (list.SelectedItem is CatalogItem focusedItem) SchedulePrefetch(focusedItem);
         list.UpdateLayout();
         if (list.ItemContainerGenerator.ContainerFromIndex(index) is ListBoxItem lbi)
         {
             lbi.IsSelected = true;
             lbi.Focus();
             Keyboard.Focus(lbi);
-            ScrollElementIntoView(lbi);
+            if (scroll) ScrollElementIntoView(lbi);
             return true;
         }
         list.ScrollIntoView(list.Items[index]);
@@ -310,7 +494,7 @@ public partial class DiscoverPage : UserControl
             lbi2.IsSelected = true;
             lbi2.Focus();
             Keyboard.Focus(lbi2);
-            ScrollElementIntoView(lbi2);
+            if (scroll) ScrollElementIntoView(lbi2);
             return true;
         }
         return false;
@@ -389,10 +573,11 @@ public partial class DiscoverPage : UserControl
     async Task LoadHomeAsync()
     {
         var ct = BeginLoad();
-        ShowState(loading: true);
+        bool warmHit = CatalogService.TryGetCachedHome(out var warmHome);
+        if (!warmHit) ShowState(loading: true);
         try
         {
-            var home = await CatalogService.LoadHomeAsync(ct);
+            var home = warmHit ? warmHome : await CatalogService.LoadHomeAsync(ct);
             if (ct.IsCancellationRequested) return;
             _home = home;
             _loadedOnce = true;
@@ -402,11 +587,16 @@ public partial class DiscoverPage : UserControl
             PopulateGenres(home);
             RenderShelves(home);
             ShowState(shelves: true);
-            PrefetchImages(home.Rows.SelectMany(r => r.Items));
+            PrefetchImages(home.Rows, prioritizeTopRows: true);
             if (_focusFirstAfterLoad)
             {
                 _focusFirstAfterLoad = false;
                 _ = Dispatcher.BeginInvoke(() => FocusFirstPoster(), DispatcherPriority.Loaded);
+            }
+            if (warmHit)
+            {
+                // Refresh InLibrary badges quietly off the UI thread without delaying page open.
+                _ = CatalogService.RefreshInLibraryAsync(home.Rows.SelectMany(r => r.Items), ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -417,25 +607,39 @@ public partial class DiscoverPage : UserControl
         }
     }
 
-    void RenderShelves(CatalogHome home)
+    void RenderShelves(CatalogHome home, bool immediateAll = false)
     {
+        int version = ++_renderVersion;
         ShelvesHost.Children.Clear();
         var template = TryFindResource("Lumina.DiscoverPosterCard") as DataTemplate;
-        foreach (var row in home.Rows)
+        var rows = home.Rows.Where(r => _kindFilter == "all" || r.Kind == _kindFilter).ToList();
+        int immediateRows = immediateAll ? rows.Count : 3;
+
+        Shelf BuildShelf(CatalogRow row)
         {
-            if (_kindFilter != "all" && row.Kind != _kindFilter) continue;
             var shelf = new Shelf
             {
                 Title = row.Title,
+                Tag = row.RowKey,
                 ShowSeeAll = true,
                 CardTemplate = template,
                 Margin = new Thickness(0, 0, 0, 26),
             };
             shelf.SetItems(row.Items);
-            shelf.ItemInvoked += obj => { if (obj is CatalogItem item) ItemInvoked?.Invoke(item); };
             var captured = row;
+            shelf.ItemInvoked += obj =>
+            {
+                if (obj is CatalogItem item)
+                {
+                    int idx = shelf.List.Items.IndexOf(item);
+                    RememberOpenedItem(item, captured.RowKey, idx, isGrid: false);
+                    ItemInvoked?.Invoke(item);
+                }
+            };
             shelf.SeeAllClicked += async () =>
             {
+                _homeScrollBeforeRow = Scroller.VerticalOffset;
+                _homeRowKeyBeforeRow = captured.RowKey;
                 _selectedGenre = null;
                 _activeRowKey = captured.RowKey;
                 _activeRowKind = captured.Kind;
@@ -443,7 +647,24 @@ public partial class DiscoverPage : UserControl
                 _gridSource = captured.Source;
                 await ExecuteGridQueryAsync(reset: true, focusFirst: true);
             };
-            ShelvesHost.Children.Add(shelf);
+            return shelf;
+        }
+
+        // Render the 3 visible rows immediately so the first frame paints right away;
+        // append off-screen rows one per Background tick (ListBox uses a non-virtualized StackPanel).
+        for (int i = 0; i < Math.Min(immediateRows, rows.Count); i++)
+            ShelvesHost.Children.Add(BuildShelf(rows[i]));
+
+        if (rows.Count > immediateRows)
+        {
+            void AppendRemaining(int nextIndex)
+            {
+                if (version != _renderVersion || nextIndex >= rows.Count) return;
+                ShelvesHost.Children.Add(BuildShelf(rows[nextIndex]));
+                if (nextIndex + 1 < rows.Count)
+                    _ = Dispatcher.BeginInvoke(() => AppendRemaining(nextIndex + 1), DispatcherPriority.Background);
+            }
+            _ = Dispatcher.BeginInvoke(() => AppendRemaining(immediateRows), DispatcherPriority.Background);
         }
     }
 
@@ -613,42 +834,86 @@ public partial class DiscoverPage : UserControl
         }
     }
 
-    void PrefetchImages(IEnumerable<CatalogItem> items)
+    void PrefetchImages(IEnumerable<CatalogRow> rows, bool prioritizeTopRows)
     {
-        var list = items.Where(i => !string.IsNullOrWhiteSpace(i.PosterUrl)).ToList();
-        if (list.Count == 0) return;
+        var rowList = rows.ToList();
+        if (rowList.Count == 0) return;
+
+        List<CatalogItem> priority;
+        List<CatalogItem> rest;
+        if (prioritizeTopRows)
+        {
+            // First 8 posters of the first 3 visible rows first (already warmed during intro => instant cache hits).
+            // Track by reference identity (NOT Key) because the same title in another row is a separate CatalogItem instance.
+            priority = rowList.Take(3).SelectMany(r => r.Items.Take(8)).ToList();
+            var priRefs = new HashSet<CatalogItem>(priority, ReferenceEqualityComparer.Instance);
+            rest = rowList.SelectMany(r => r.Items).Where(i => !priRefs.Contains(i)).ToList();
+        }
+        else
+        {
+            priority = rowList.SelectMany(r => r.Items).ToList();
+            rest = new List<CatalogItem>();
+        }
+        PrefetchItemBatches(priority, rest);
+    }
+
+    void PrefetchImages(IEnumerable<CatalogItem> items) =>
+        PrefetchItemBatches(items.ToList(), Array.Empty<CatalogItem>());
+
+    void PrefetchItemBatches(IReadOnlyList<CatalogItem> priorityItems, IReadOnlyList<CatalogItem> backgroundItems)
+    {
+        var all = priorityItems.Concat(backgroundItems).Where(i => !string.IsNullOrWhiteSpace(i.PosterUrl)).ToList();
+        if (all.Count == 0) return;
         var ct = BeginImageBatch();
 
-        var toFetch = new List<CatalogItem>();
-        foreach (var item in list)
-        {
-            var existing = DiscoverImageCache.Default.TryGetExisting(item.PosterUrl);
-            if (existing != null) item.LocalPosterPath = existing;
-            else toFetch.Add(item);
-        }
-        if (toFetch.Count == 0) return;
-
+        // Pre-decode cached images OFF the UI thread (Conv.SharedImage freezes & caches BitmapImage in RAM thread-safely),
+        // so setting item.LocalPosterPath never stalls the UI thread decoding 120 JPEGs at once.
         _ = Task.Run(async () =>
         {
-            using var gate = new SemaphoreSlim(4, 4);
-            var tasks = toFetch.Select(async item =>
+            using var gate = new SemaphoreSlim(3, 3);
+
+            async Task ProcessItemAsync(CatalogItem item)
             {
-                try
+                if (string.IsNullOrWhiteSpace(item.PosterUrl) || ct.IsCancellationRequested) return;
+                var existing = DiscoverImageCache.Default.TryGetExisting(item.PosterUrl);
+                string? path = existing;
+                if (path == null)
                 {
-                    await gate.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        var path = await DiscoverImageCache.Default.GetOrDownloadAsync(item.PosterUrl, ct).ConfigureAwait(false);
-                        if (path != null && !ct.IsCancellationRequested)
+                        await gate.WaitAsync(ct).ConfigureAwait(false);
+                        try
                         {
-                            _ = Dispatcher.BeginInvoke(() => item.LocalPosterPath = path, DispatcherPriority.Background);
+                            if (!ct.IsCancellationRequested)
+                                path = await DiscoverImageCache.Default.GetOrDownloadAsync(item.PosterUrl, ct).ConfigureAwait(false);
                         }
+                        finally { gate.Release(); }
                     }
-                    finally { gate.Release(); }
+                    catch (OperationCanceledException) { return; }
                 }
-                catch (OperationCanceledException) { }
-            });
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+
+                if (path == null || ct.IsCancellationRequested) return;
+
+                // Warm Conv.SharedImage's frozen in-memory BitmapImage cache off the UI thread!
+                try { _ = Conv.SharedImage.Convert(path, typeof(System.Windows.Media.ImageSource), "440", System.Globalization.CultureInfo.InvariantCulture); }
+                catch { }
+
+                if (!ct.IsCancellationRequested && item.LocalPosterPath != path)
+                {
+                    _ = Dispatcher.BeginInvoke(() => item.LocalPosterPath = path, DispatcherPriority.Background);
+                }
+            }
+
+            // Finish visible top-row posters (first 3 rows x 8) first before processing off-screen cards.
+            await Task.WhenAll(priorityItems.Select(ProcessItemAsync)).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested && backgroundItems.Count > 0)
+            {
+                foreach (var chunk in backgroundItems.Chunk(12))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    await Task.WhenAll(chunk.Select(ProcessItemAsync)).ConfigureAwait(false);
+                }
+            }
         }, ct);
     }
 
@@ -660,8 +925,11 @@ public partial class DiscoverPage : UserControl
         EmptyView.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         ErrorView.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
         var showHeader = (grid || empty) && IsGridMode;
+        var inRowView = showHeader && _activeRowKey != null;
+        GridBackBtn.Visibility = inRowView ? Visibility.Visible : Visibility.Collapsed;
         GridTitle.Visibility = showHeader ? Visibility.Visible : Visibility.Collapsed;
-        SetClearFiltersVisible(showHeader);
+        // ALL rows are not filters: show top-left Back button instead of Clear filters.
+        SetClearFiltersVisible(showHeader && !inRowView);
     }
 
     // Reserve ClearFiltersBtn layout width at all times (Hidden instead of Collapsed) to prevent CLS.
@@ -873,6 +1141,16 @@ public partial class DiscoverPage : UserControl
         }
     }
 
+    async void OnGridBack(object sender, RoutedEventArgs e) =>
+        await ReturnFromRowViewAsync(focusBack: FocusMode.GetKeyboard(Window.GetWindow(this)));
+
+    void OnGridBackKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Right) { KindAll.Focus(); e.Handled = true; }
+        else if (e.Key == Key.Down) { FocusFirstPoster(); e.Handled = true; }
+        else if (e.Key == Key.Up) { HeaderFocusRequested?.Invoke(); e.Handled = true; }
+    }
+
     async void OnClearFilters(object sender, RoutedEventArgs e)
     {
         _suppressGenreChange = true;
@@ -924,10 +1202,30 @@ public partial class DiscoverPage : UserControl
         FallbackBanner.Visibility = Visibility.Collapsed;
     }
 
+    void OnKeyboardPrefetch(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (e.NewFocus is DependencyObject d && FindAncestor<ListBoxItem>(d) is { DataContext: CatalogItem item }
+            && _prefetchCandidate?.Key != item.Key)
+        {
+            SchedulePrefetch(item);
+        }
+    }
+
+    void OnPointerPrefetch(object sender, MouseEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject d && FindAncestor<ListBoxItem>(d) is { DataContext: CatalogItem item }
+            && _prefetchCandidate?.Key != item.Key)
+        {
+            SchedulePrefetch(item);
+        }
+    }
+
     void OnGridClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(ResultsList, d) is ListBoxItem { DataContext: CatalogItem item })
         {
+            int idx = ResultsList.Items.IndexOf(item);
+            RememberOpenedItem(item, null, idx, isGrid: true);
             ItemInvoked?.Invoke(item);
         }
     }
@@ -936,6 +1234,8 @@ public partial class DiscoverPage : UserControl
     {
         if (e.Key is Key.Enter or Key.Space && ResultsList.SelectedItem is CatalogItem item)
         {
+            int idx = ResultsList.SelectedIndex;
+            RememberOpenedItem(item, null, idx, isGrid: true);
             ItemInvoked?.Invoke(item);
             e.Handled = true;
         }

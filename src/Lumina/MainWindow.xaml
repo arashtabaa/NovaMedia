@@ -748,16 +748,20 @@
 
             <!-- Details (a movie or a show) -->
             <ScrollViewer x:Name="DetailsPage" Margin="0,64,0,0" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
-                <StackPanel>
-                    <Grid x:Name="DHero" Height="580">
-                        <Border x:Name="DBackdropBorder" Background="{DynamicResource Lumina.Brush.Surface}">
-                            <Border.OpacityMask>
+                <Grid>
+                    <!-- Full natural height backdrop (same pattern as DiscoverDetailsView: no vertical crop, zero extra memory/network) -->
+                    <Grid x:Name="DBackdropBorder" VerticalAlignment="Top" IsHitTestVisible="False">
+                        <Image x:Name="DBackdrop" Stretch="Uniform" VerticalAlignment="Top" Opacity="0.82" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <Border>
+                            <Border.Background>
                                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#FF000000" Offset="0.55" />
-                                    <GradientStop Color="#00000000" Offset="1" />
+                                    <GradientStop Color="{DynamicResource Lumina.Color.BgA60}" Offset="0" />
+                                    <GradientStop Color="{DynamicResource Lumina.Color.BgA0}" Offset="0.18" />
+                                    <GradientStop Color="{DynamicResource Lumina.Color.BgA0}" Offset="0.58" />
+                                    <GradientStop Color="{DynamicResource Lumina.Color.BgA90}" Offset="0.88" />
+                                    <GradientStop Color="{DynamicResource Lumina.Color.Bg}" Offset="1" />
                                 </LinearGradientBrush>
-                            </Border.OpacityMask>
-                            <Image x:Name="DBackdrop" Stretch="UniformToFill" VerticalAlignment="Top" />
+                            </Border.Background>
                         </Border>
                         <!-- left-to-right shade so the title stays readable over bright artwork -->
                         <Border>
@@ -769,6 +773,9 @@
                                 </LinearGradientBrush>
                             </Border.Background>
                         </Border>
+                    </Grid>
+                    <StackPanel>
+                        <Grid x:Name="DHero" Height="580">
                         <Button Style="{StaticResource Lumina.Btn.Glass}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="32,14,0,0"
                                 Click="OnDetailsBack" ToolTip="Back" AutomationProperties.Name="Back">
                             <ui:SymbolIcon Symbol="ArrowLeft24" FontSize="18" Foreground="White" />
@@ -863,7 +870,8 @@
                     <StackPanel x:Name="DMovieBlock" Margin="44,18,44,48">
                         <ComboBox x:Name="DVersion" MinWidth="260" HorizontalAlignment="Left" Visibility="Collapsed" AutomationProperties.Name="Version" SelectionChanged="OnVersionSelected" />
                     </StackPanel>
-                </StackPanel>
+                    </StackPanel>
+                </Grid>
             </ScrollViewer>
 
             <!-- Folders -->

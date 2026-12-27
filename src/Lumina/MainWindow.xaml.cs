@@ -904,8 +904,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             DiscoverDetailsPage.CancelAll();
             SetNav("discover");
-            ShowPage(Page.Discover);
-            _ = DiscoverPage.ActivateAsync();
+            ShowPage(Page.Discover, focusFirst: false);
+            _ = DiscoverPage.ActivateAsync(focusFirst: false);
+            Dispatcher.BeginInvoke(() => DiscoverPage.RestoreLastOpenedFocus(), System.Windows.Threading.DispatcherPriority.Loaded);
         };
         DiscoverDetailsPage.PlayFromLibraryRequested += entry =>
         {
@@ -915,7 +916,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         DiscoverDetailsPage.TrailerRequested += (title, key) => PlayDiscoverTrailer(title, key);
         DiscoverDetailsPage.TrailerCancelRequested += CloseTrailer;
         DiscoverDetailsPage.HeaderFocusRequested += () => FocusHeader();
-        Closed += (_, _) => { DisposeIntro(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
+        Closed += (_, _) => { DisposeIntro(); CancelDiscoverWarmUp(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
         // Swallow intro-skip clicks/keys (including release & auto-repeat) before any player/browse/shelf handler sees them.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(OnIntroPreviewMouseDown), handledEventsToo: true);
         AddHandler(PreviewMouseUpEvent, new MouseButtonEventHandler(OnIntroPreviewMouseUp), handledEventsToo: true);
@@ -1043,7 +1044,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Lumina.Themes.ThemeManager.ThemeChanged += UpdateAurora;
             UpdateAurora();
             WireNavPreview();
-            if (_introActive) StartIntro();
+            if (_introActive)
+            {
+                StartIntro();
+                StartDiscoverWarmUp();
+            }
+            else
+            {
+                StartDiscoverWarmUp(delayMs: 1800);
+            }
         };
         Loaded += (_, _) => Dispatcher.BeginInvoke(NameTitleBarButtons, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         PrepareIntro();
@@ -1157,6 +1166,43 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         UpdateBillboardPlayback();
         UpdateAurora();
         StartIntro();
+    }
+
+    CancellationTokenSource? _discoverWarmUpCts;
+
+    void StartDiscoverWarmUp(int delayMs = 0)
+    {
+        // Skip during automated test harnesses or direct file playback launches.
+        if (App.Launch.HasMedia || Environment.GetEnvironmentVariable("LUMINA_DB") != null) return;
+        if (_discoverWarmUpCts != null) return;
+        var cts = new CancellationTokenSource();
+        _discoverWarmUpCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (delayMs > 0) await Task.Delay(delayMs, cts.Token).ConfigureAwait(false);
+                // Pre-warm catalog JSON + first 8 posters of first 3 rows, and pre-decode frozen bitmaps off-thread
+                // so the very first frame of Discover shows posters immediately with no blank flash.
+                await Lumina.Discover.CatalogService.WarmUpHomeAsync(
+                    rows: 3,
+                    perRow: 8,
+                    onPosterCached: path =>
+                    {
+                        try { _ = Conv.SharedImage.Convert(path, typeof(System.Windows.Media.ImageSource), "440", System.Globalization.CultureInfo.InvariantCulture); }
+                        catch { }
+                    },
+                    ct: cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+        }, cts.Token);
+    }
+
+    void CancelDiscoverWarmUp()
+    {
+        try { _discoverWarmUpCts?.Cancel(); } catch { }
+        _discoverWarmUpCts?.Dispose();
+        _discoverWarmUpCts = null;
     }
 
     void StartIntro()
@@ -1605,7 +1651,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    void ShowPage(Page p, bool animate = true)
+    void ShowPage(Page p, bool animate = true, bool focusFirst = true)
     {
         _page = p;
         SetTopBarSolid(false);
@@ -1642,7 +1688,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
         if (animate) Fade(target);
         UpdateBillboardPlayback();
-        if (Stage.Visibility != Visibility.Visible) FocusFirstInPage();
+        if (focusFirst && Stage.Visibility != Visibility.Visible) FocusFirstInPage();
     }
 
     void EnsureKeyboardTargetInView(FrameworkElement fe)
@@ -1992,8 +2038,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 DiscoverDetailsPage.CancelAll();
                 SetNav("discover");
-                ShowPage(Page.Discover);
-                _ = DiscoverPage.ActivateAsync();
+                ShowPage(Page.Discover, focusFirst: false);
+                _ = DiscoverPage.ActivateAsync(focusFirst: false);
+                Dispatcher.BeginInvoke(() => DiscoverPage.RestoreLastOpenedFocus(), System.Windows.Threading.DispatcherPriority.Loaded);
+                e.Handled = true;
+            }
+            else if (_page == Page.Discover && !DiscoverPage.IsGenreDropDownOpen && DiscoverPage.IsInRowView)
+            {
+                _ = DiscoverPage.ReturnFromRowViewAsync(focusBack: FocusMode.GetKeyboard(this));
                 e.Handled = true;
             }
             else if (_page == Page.Details)
@@ -2608,7 +2660,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         switch (key)
         {
             case "home": ClearHomePosition(); ShowPage(Page.Home); SmoothScroll.SnapTo(HomePage, 0); break;
-            case "discover": ClearHomePosition(); ShowPage(Page.Discover); _ = DiscoverPage.ActivateAsync(focusFirst: FocusMode.GetKeyboard(this)); break;
+            case "discover": ClearHomePosition(); ShowPage(Page.Discover); _ = DiscoverPage.OpenHomeAsync(focusFirst: FocusMode.GetKeyboard(this)); break;
             case "movies": case "shows": case "resume": case "unwatched": case "favourites": case "toprated":
                 ClearHomePosition();
                 _libMode = key;

@@ -19,9 +19,20 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <TextBlock x:Name="GridTitle" Grid.Column="0" Visibility="Collapsed"
-                           FontFamily="{StaticResource Lumina.Font.Display}" FontSize="22" FontWeight="SemiBold"
-                           Foreground="{DynamicResource Lumina.Brush.Text}" VerticalAlignment="Center" />
+                <StackPanel x:Name="GridHeaderLeft" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="GridBackBtn" Visibility="Collapsed" Margin="0,0,14,0" Padding="12,7"
+                            Style="{StaticResource Lumina.Btn.Secondary}" Click="OnGridBack"
+                            PreviewKeyDown="OnGridBackKeyDown"
+                            AutomationProperties.Name="Back to Discover">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="ArrowLeft16" FontSize="14" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Back" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="GridTitle" Visibility="Collapsed"
+                               FontFamily="{StaticResource Lumina.Font.Display}" FontSize="22" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Lumina.Brush.Text}" VerticalAlignment="Center" />
+                </StackPanel>
 
                 <StackPanel x:Name="FilterBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                             PreviewKeyDown="OnFilterBarKeyDown">
@@ -104,7 +115,7 @@
             </StackPanel>
 
             <!-- Home shelves container -->
-            <StackPanel x:Name="ShelvesHost" Visibility="Collapsed" />
+            <StackPanel x:Name="ShelvesHost" Visibility="Collapsed" PreviewMouseMove="OnPointerPrefetch" Keyboard.GotKeyboardFocus="OnKeyboardPrefetch" />
 
             <!-- Grid results container (Search / Genre / See All) with top padding so focus ring never clips -->
             <StackPanel x:Name="GridHost" Visibility="Collapsed">
@@ -114,6 +125,8 @@
                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
                          ItemContainerStyle="{StaticResource Discover.GridCardItem}"
                          ItemTemplate="{StaticResource Lumina.DiscoverPosterCard}"
+                         PreviewMouseMove="OnPointerPrefetch"
+                         Keyboard.GotKeyboardFocus="OnKeyboardPrefetch"
                          PreviewMouseLeftButtonUp="OnGridClick"
                          PreviewKeyDown="OnGridKeyDown">
                     <ListBox.ItemsPanel>
