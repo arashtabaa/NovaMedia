@@ -3954,12 +3954,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             case "general.taskbar": UpdateTaskbar(); break;
             case "playback.shuffle": case "playback.queueRepeat": ApplyQueueSettings(); if (_mpv is { } pm) PushQueue(pm); break;
             case "tmdbKey": case "openSubtitlesKey": case "subsourceKey": case "subtitles.source": Refresh(); break; // the missing-key banner may need to go
+            case var k when Lumina.Subtitles.SubtitleAppearance.IsAppearanceKey(k): ApplySubtitleAppearanceLive(k); break;
             case "traktClientId": case "traktClientSecret":
                 // Tokens belong to the Trakt app that issued them, so a different app means signing in again.
                 if (Trakt.IsConnected) { Trakt.Disconnect(); _settings?.Say("Trakt credentials changed. Connect again from the More menu."); }
                 UpdateTraktButton();
                 break;
         }
+    }
+
+    /// <summary>
+    /// An Appearance change reaches a running player at once, no restart or replay. Only the changed
+    /// setting's own property is pushed, so per-file delay, scale and position stay untouched.
+    /// </summary>
+    void ApplySubtitleAppearanceLive(string key)
+    {
+        if (_mpv is not { } m) return;
+        try
+        {
+            foreach (var (name, value) in Lumina.Subtitles.SubtitleAppearance.FromSettings().LiveProperties(key))
+                m.Set(name, value);
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
 
     async void OnSettingAction(string action)

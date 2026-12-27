@@ -25,6 +25,7 @@ public sealed class SettingsView : UserControl
     readonly System.Windows.Controls.TextBox _search;
     readonly TextBlock _status = new() { Style = Res<Style>("Lumina.Text.Muted"), Margin = new Thickness(0, 0, 0, 14) };
     readonly Dictionary<string, System.Windows.Controls.RadioButton> _nav = new();
+    SubtitlePreview? _subPreview;
     string _category = Environment.GetEnvironmentVariable("LUMINA_CATEGORY") is { Length: > 0 } c0 && Catalog.Categories.Any(c => c.Id == c0) ? c0 : "general";
 
     static T Res<T>(string key) => (T)Application.Current.FindResource(key);
@@ -121,6 +122,12 @@ public sealed class SettingsView : UserControl
         {
             var title = q.Length == 0 ? section.Key.Section : $"{Catalog.Categories.First(c => c.Id == section.Key.Category).Title}  ·  {section.Key.Section}";
             _rows.Children.Add(new TextBlock { Text = title, Style = Res<Style>("Lumina.Text.Caption"), Margin = new Thickness(6, 0, 0, 8) });
+            if (section.Key is ("subtitles", "Appearance"))
+            {
+                // The sample line sits above the controls it reflects, and follows every change below.
+                _subPreview = new SubtitlePreview { Margin = new Thickness(0, 0, 0, 14) };
+                _rows.Children.Add(_subPreview);
+            }
             var stack = new StackPanel();
             var first = true;
             foreach (var d in section)
@@ -189,6 +196,8 @@ public sealed class SettingsView : UserControl
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { Say("Could not save: " + ex.Message); return; }
         Changed?.Invoke(d.Key);
         if (d.Key == "voice.mode") Refresh("voice.pttKey");
+        if (Lumina.Subtitles.SubtitleAppearance.IsAppearanceKey(d.Key))
+            _subPreview?.Refresh(Lumina.Subtitles.SubtitleAppearance.FromSettings());
     }
 
     // ---------- controls ----------
@@ -196,6 +205,7 @@ public sealed class SettingsView : UserControl
     UIElement Control(SettingDef d, Lumina.Metadata.KeyCheck.Service? svc = null, TextBlock? keyStatus = null)
     {
         var value = AppSettings.Get(d.Key);
+        if (d.Key == "subtitles.font") return FontRow(d, value);
         switch (d.Kind)
         {
             case Kind.Toggle:
@@ -383,6 +393,42 @@ public sealed class SettingsView : UserControl
                 return btn;
             }
         }
+    }
+
+    /// <summary>The subtitle font row: the current name set in itself, and a button into the picker.</summary>
+    UIElement FontRow(SettingDef d, string value)
+    {
+        var name = new TextBlock
+        {
+            FontSize = 16,
+            MaxWidth = 210,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Style = Res<Style>("Lumina.Text.Label"),
+        };
+        void Show(string font)
+        {
+            name.Text = font;
+            name.FontFamily = new FontFamily(font);
+            name.ToolTip = font;
+        }
+        Show(value);
+        var choose = new System.Windows.Controls.Button
+        {
+            Content = "Choose...",
+            Style = Res<Style>("Lumina.Btn.Secondary"),
+            Margin = new Thickness(14, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(choose, "Choose subtitle font");
+        choose.Click += (_, _) =>
+        {
+            if (FontPickerDialog.Pick(Window.GetWindow(this), AppSettings.Get(d.Key)) is not { Length: > 0 } picked) return;
+            Show(picked);
+            Commit(d, picked);
+        };
+        _updaters[d.Key] = Show;
+        return new StackPanel { Orientation = Orientation.Horizontal, Children = { name, choose } };
     }
 
     // Text fields validate on the way out: bad input snaps back to the stored value and says why.

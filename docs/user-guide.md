@@ -71,6 +71,8 @@ Controller styles (**Settings, Interface**): **Modern** (default), VLC (a flat b
 
 Pick an embedded or sidecar track from the panel, or press `v` to cycle. **Find subtitles** (`Ctrl+B`) searches OpenSubtitles and shows a **list** of matches for you to choose from. If one is out of sync or for another release, search again and pick a different one. The one you pick is remembered for that video.
 
+How they look lives in **Settings, Subtitles, Appearance**, with a live preview over a sample scene. **Choose...** next to Font opens every font installed on the PC, each shown in itself with a Persian and an English line; fonts that can set Persian on their own are marked **Persian**, and the **Persian capable** switch shows only those. A **background box** with its own opacity and colour sits behind each line when bright scenes make text hard to read. Changes reach a playing video at once. These apply to plain subtitles such as SRT; styled ASS subtitles keep the look their author gave them.
+
 ### Speed
 
 `]` and `[` change speed in steps of 0.1, and `Backspace` returns to normal. Playback is kept in step with the sound, which stays smooth at 1.5x and 2x.

@@ -20,7 +20,7 @@ Open **Settings** from the menu button at the right end of the top bar. The sear
 
 **Audio**: maximum and startup volume; a 10-band equaliser with presets; compressor, spatial sound and stereo width; loudness levelling, night mode and replay gain; speaker setup; output device; **high-resolution audio (bit-perfect)** through WASAPI exclusive; pass surround sound to a receiver.
 
-**Subtitles**: show by default; preferred languages; load files next to the video; text encoding; font, size, bold, outline, shadow and position.
+**Subtitles**: show by default; preferred languages; load files next to the video; text encoding; and Appearance: a font picker over every font installed on the PC (each row set in its own font with a Persian and English sample, search, a filter for fonts that can set Persian by themselves, a live preview, and a custom name for unlisted fonts), size, bold, text colour, outline, shadow, a background box with opacity and colour, and position. Every Appearance change reaches a running player immediately. Font and background apply to plain subtitles such as SRT; styled ASS subtitles keep their own look.
 
 **Library**: show movies, show TV shows, the metadata language (the language of TMDB titles, summaries, genres, episode names and posters), manage folders, restore hidden titles, scan now.
 

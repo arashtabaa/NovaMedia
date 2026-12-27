@@ -75,6 +75,10 @@ public static class AppSettings
             else Lumina.Diagnostics.Log.Info("Custom keys ignored: " + string.Join("; ", Lumina.Player.Shortcuts.Conflicts(keys)));
         }
 
+        // The subtitle background box is one composite decision (style plus colour with alpha),
+        // computed coherently here rather than by three rows each emitting half of it.
+        lines.AddRange(Lumina.Subtitles.SubtitleAppearance.FromSettings().BackgroundLines());
+
         // Snapshots go to Pictures\Nova Media unless the user picked a folder.
         if (Config.Raw("snapshots.folder").Length == 0)
         {

@@ -283,13 +283,23 @@ public static class Catalog
         Toggle("subtitles.saveBesideVideo", "subtitles", "Loading", "Save downloaded subtitles next to the video", true,
             "Saves a copy named like the video file (such as Movie.fa.srt) in the same folder. Falls back to Nova Media's cache if the folder is read-only."),
         Text("subtitles.encoding", "subtitles", "Loading", "Text encoding", "", "Leave empty for automatic.", "utf-8", Opt("sub-codepage")),
-        Text("subtitles.font", "subtitles", "Appearance", "Font", "Segoe UI Semibold", mpv: Opt("sub-font")),
+        Text("subtitles.font", "subtitles", "Appearance", "Font", "Segoe UI Semibold",
+            "Choose from the fonts installed on this PC, each shown with a Persian and English sample. Fonts that can set Persian by themselves are marked, and one filter shows only those. Applies to plain subtitles such as SRT; styled ASS subtitles keep their own look.",
+            mpv: Opt("sub-font")),
         Slider("subtitles.size", "subtitles", "Appearance", "Size", 46, 20, 90, 2, mpv: Opt("sub-font-size")),
         Toggle("subtitles.bold", "subtitles", "Appearance", "Bold", false, mpv: YesNo("sub-bold")),
         Color("subtitles.color", "subtitles", "Appearance", "Text color", "FFFFFF", mpv: v => new[] { $"sub-color=#{v}" }),
-        Slider("subtitles.outline", "subtitles", "Appearance", "Outline thickness", 2.2, 0, 6, 0.2, mpv: Opt("sub-border-size")),
+        Slider("subtitles.outline", "subtitles", "Appearance", "Outline thickness", 2.2, 0, 6, 0.2,
+            help: "With a background box on, this is the padding inside the box instead.", mpv: Opt("sub-border-size")),
         Color("subtitles.outlineColor", "subtitles", "Appearance", "Outline color", "000000", mpv: v => new[] { $"sub-border-color=#{v}" }),
         Toggle("subtitles.shadow", "subtitles", "Appearance", "Shadow", true, mpv: v => new[] { $"sub-shadow-offset={(v == "true" ? "1" : "0")}" }),
+        // The background is a composite (box style plus a colour with alpha), computed in
+        // SubtitleAppearance and added by AppSettings.MpvLines, so these rows carry no mpv mapping of their own.
+        Toggle("subtitles.background", "subtitles", "Appearance", "Background box", false,
+            "Puts a solid box behind each line, easier to read over bright scenes. Off keeps the outline and shadow. Applies to plain subtitles such as SRT; styled ASS subtitles keep their own look."),
+        Slider("subtitles.backgroundOpacity", "subtitles", "Appearance", "Background opacity", 60, 0, 100, 5, "%",
+            "How solid the background box is. Around 60 percent reads well without hiding the picture."),
+        Color("subtitles.backgroundColor", "subtitles", "Appearance", "Background color", "000000"),
         Slider("subtitles.position", "subtitles", "Appearance", "Position", 100, 0, 100, 1, "%", "0 is the top of the picture, 100 the bottom.", Opt("sub-pos")),
 
         // ---------------- Library ----------------
