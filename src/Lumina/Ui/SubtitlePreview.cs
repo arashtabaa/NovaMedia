@@ -60,10 +60,15 @@ public sealed class SubtitlePreview : Border
         Refresh(SubtitleAppearance.FromSettings());
     }
 
-    /// <summary>Restyle the sample. A font override lets the picker preview a candidate before it is chosen.</summary>
-    public void Refresh(SubtitleAppearance a, string? fontOverride = null)
+    /// <summary>
+    /// Restyle the sample. A font override lets the picker preview a candidate before it is chosen;
+    /// an added font must come as a family loaded from its file, since Windows does not know its name.
+    /// </summary>
+    public void Refresh(SubtitleAppearance a, string? fontOverride = null, FontFamily? familyOverride = null)
     {
-        var family = new FontFamily(string.IsNullOrWhiteSpace(fontOverride) ? a.Font : fontOverride);
+        var family = familyOverride
+            ?? UserFonts.PreviewFamilyFor(string.IsNullOrWhiteSpace(fontOverride) ? a.Font : fontOverride)
+            ?? new FontFamily(string.IsNullOrWhiteSpace(fontOverride) ? a.Font : fontOverride);
         // mpv sizes are for a 720-line picture; the preview stage is shorter, so scale to fit it.
         var size = Math.Clamp(a.Size * 0.52, 13, 40);
         foreach (var line in new[] { _persian, _english })

@@ -110,9 +110,18 @@ public static class AppSettings
     public static string MpvExtra()
     {
         var all = MpvLines();
-        // the player's on-screen controller is drawn with the app's typeface, which libmpv reads from this folder
-        if (System.IO.File.Exists(System.IO.Path.Combine(Lumina.Ui.AppFonts.Folder, "Inter-Regular.ttf"))) { all.Add("osd-fonts-dir=" + Lumina.Ui.AppFonts.Folder); all.Add("sub-fonts-dir=" + Lumina.Ui.AppFonts.Folder); }
-        else all.Add("script-opts-append=lumina-osc-font=system");      // a build without the typeface: the controller uses Segoe UI
+        // The player's controller is drawn with the app's typeface and added subtitle fonts live
+        // beside it, both read by libmpv from this one folder. sub-fonts-dir is set whenever the
+        // folder exists (startup creates it), even in a build without Inter, so an added font
+        // works without being installed in Windows.
+        if (System.IO.Directory.Exists(Lumina.Ui.AppFonts.Folder))
+        {
+            all.Add("sub-fonts-dir=" + Lumina.Ui.AppFonts.Folder);
+            if (System.IO.File.Exists(System.IO.Path.Combine(Lumina.Ui.AppFonts.Folder, "Inter-Regular.ttf")))
+                all.Add("osd-fonts-dir=" + Lumina.Ui.AppFonts.Folder);
+            else all.Add("script-opts-append=lumina-osc-font=system");      // a build without the typeface: the controller uses Segoe UI
+        }
+        else all.Add("script-opts-append=lumina-osc-font=system");
         // the user's own mpv.conf sits between everything above and the Extra mpv options
         if (Bool("advanced.userMpvConf")) { var own = Lumina.Player.UserMpvConf.Load(); if (own.Length > 0) all.Add(own); }
         if (Config.MpvOptions.Trim().Length > 0) all.Add(Config.MpvOptions);

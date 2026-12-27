@@ -1,0 +1,176 @@
+using System.Globalization;
+using System.IO;
+using System.Windows.Media;
+
+namespace Lumina.Subtitles;
+
+/// <summary>Why a font file could not be added or removed, in words the picker can show as-is.</summary>
+public sealed class UserFontException(string message) : Exception(message);
+
+/// <summary>
+/// Font files the user added without installing them in Windows. They are copied into Nova
+/// Media's own fonts folder (under the app data folder, portable-aware, beside the bundled
+/// Inter), which mpv already reads through sub-fonts-dir, so an added font works for playback
+/// and live apply exactly like an installed one. Import validates before copying and leaves
+/// nothing behind on failure.
+/// </summary>
+public static class UserFonts
+{
+    public static string Folder => Lumina.Ui.AppFonts.Folder;
+
+    public static readonly string[] Extensions = { ".ttf", ".otf", ".ttc" };
+
+    const long MaxBytes = 64L * 1024 * 1024;
+
+    public static bool IsSupportedFile(string path) =>
+        Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The name to store a file under: itself, or numbered when taken. Never overwrites.</summary>
+    public static string DestinationFileName(IEnumerable<string> existingFileNames, string fileName)
+    {
+        var taken = new HashSet<string>(existingFileNames, StringComparer.OrdinalIgnoreCase);
+        if (!taken.Contains(fileName)) return fileName;
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        for (var n = 2; ; n++)
+        {
+            var candidate = $"{stem} ({n}){ext}";
+            if (!taken.Contains(candidate)) return candidate;
+        }
+    }
+
+    /// <summary>The family name to show and save: the English name when the font carries one, else its first.</summary>
+    public static string? PickFamilyName(IEnumerable<KeyValuePair<CultureInfo, string>> familyNames)
+    {
+        var names = familyNames.Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).ToList();
+        if (names.Count == 0) return null;
+        var english = names.FirstOrDefault(kv =>
+            kv.Key.Name.StartsWith("en", StringComparison.OrdinalIgnoreCase));
+        return (english.Value ?? names[0].Value).Trim();
+    }
+
+    /// <summary>What the subtitle font becomes when the added font in use is removed.</summary>
+    public static string FallbackAfterRemoval(string current, string removed, string fallback) =>
+        string.Equals(current.Trim(), removed.Trim(), StringComparison.OrdinalIgnoreCase) ? fallback : current;
+
+    /// <summary>Every added font, one row per family, with preview family loaded from its file.</summary>
+    public static List<FontChoice> List()
+    {
+        var rows = new List<FontChoice>();
+        if (!Directory.Exists(Folder)) return rows;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in Directory.EnumerateFiles(Folder).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!IsSupportedFile(path)) continue;
+            if (Lumina.Ui.AppFonts.Files.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)) continue;
+            foreach (var family in FamiliesIn(path))
+            {
+                if (PickFamilyName(family.FamilyNames) is not { } name || !seen.Add(name)) continue;
+                rows.Add(new FontChoice(
+                    name, FontCatalog.HasPersianGlyphs(family),
+                    Uploaded: true, FileName: Path.GetFileName(path), PreviewFamily: family));
+            }
+        }
+        return rows;
+    }
+
+    /// <summary>The preview family for a saved name when it is an added font, else null.</summary>
+    public static FontFamily? PreviewFamilyFor(string name) =>
+        List().FirstOrDefault(f => string.Equals(f.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))?.PreviewFamily;
+
+    /// <summary>
+    /// Copy a font file in and return its row. The file is read and validated first, copied to a
+    /// temporary name, validated again in place, and only then moved to its final name, so a
+    /// corrupt or unreadable file leaves no partial copy behind.
+    /// </summary>
+    public static FontChoice Import(string sourcePath)
+    {
+        if (!IsSupportedFile(sourcePath))
+            throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" is not a font file Nova Media can add. Use a .ttf, .otf or .ttc file.");
+        if (!File.Exists(sourcePath))
+            throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" could not be found.");
+        if (new FileInfo(sourcePath).Length is 0 or > MaxBytes)
+            throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" is empty or too large to be a font file.");
+
+        var families = FamiliesIn(sourcePath);
+        var named = families
+            .Select(f => (Family: f, Name: PickFamilyName(f.FamilyNames)))
+            .Where(x => x.Name is not null)
+            .ToList();
+        if (named.Count == 0)
+            throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" could not be read as a font. It may be damaged, so nothing was added.");
+
+        Directory.CreateDirectory(Folder);
+        // The bundled Inter file names are taken too: an added file must never shadow them,
+        // and the listing skips those names so the controller typeface is not offered as added.
+        var destName = DestinationFileName(
+            Directory.EnumerateFiles(Folder).Select(Path.GetFileName).OfType<string>()
+                .Concat(Lumina.Ui.AppFonts.Files),
+            Path.GetFileName(sourcePath));
+        var temp = Path.Combine(Folder, ".adding-" + Guid.NewGuid().ToString("N") + Path.GetExtension(sourcePath));
+        try
+        {
+            File.Copy(sourcePath, temp);
+            if (FamiliesIn(temp).Count == 0)
+                throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" could not be read as a font. It may be damaged, so nothing was added.");
+            File.Move(temp, Path.Combine(Folder, destName));
+        }
+        catch (UserFontException) { TryDelete(temp); throw; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TryDelete(temp);
+            throw new UserFontException($"\"{Path.GetFileName(sourcePath)}\" could not be copied into Nova Media's fonts folder: {e.Message}");
+        }
+
+        var first = named[0];
+        return new FontChoice(
+            first.Name!, FontCatalog.HasPersianGlyphs(first.Family),
+            Uploaded: true, FileName: destName,
+            PreviewFamily: FamiliesIn(Path.Combine(Folder, destName))
+                .FirstOrDefault(f => string.Equals(PickFamilyName(f.FamilyNames), first.Name, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// Delete every added file carrying this family. Returns how many files went. A file the
+    /// player still holds open fails honestly and stays listed.
+    /// </summary>
+    public static int Remove(string familyName)
+    {
+        var removed = 0;
+        if (!Directory.Exists(Folder)) return 0;
+        foreach (var path in Directory.EnumerateFiles(Folder).ToList())
+        {
+            if (!IsSupportedFile(path)) continue;
+            if (Lumina.Ui.AppFonts.Files.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)) continue;
+            var carries = FamiliesIn(path).Any(f =>
+                string.Equals(PickFamilyName(f.FamilyNames), familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (!carries) continue;
+            try { File.Delete(path); removed++; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new UserFontException(
+                    $"\"{familyName}\" could not be removed because its file is in use. Stop playback and try again.");
+            }
+        }
+        return removed;
+    }
+
+    /// <summary>The families inside a font file, empty when it cannot be read as one. A .ttc can hold several.</summary>
+    public static List<FontFamily> FamiliesIn(string path)
+    {
+        try
+        {
+            return Fonts.GetFontFamilies(new Uri(Path.GetFullPath(path))).ToList();
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UriFormatException or NotSupportedException)
+        {
+            return new List<FontFamily>();
+        }
+    }
+
+    static void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}

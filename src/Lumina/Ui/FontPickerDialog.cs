@@ -15,20 +15,28 @@ namespace Lumina;
 /// </summary>
 public sealed class FontPickerDialog : Window
 {
-    readonly string _current;
+    string _current;
     readonly SubtitlePreview _preview = new();
     readonly TextBox _search;
     readonly ToggleButton _persianOnly;
     readonly ListBox _list;
     readonly TextBox _custom;
     readonly Button _use;
+    readonly Button _remove;
+    readonly TextBlock _status;
     List<FontChoice> _all;
     bool _loaded;
+
+    /// <summary>
+    /// Called the moment the added font currently in use is removed, so the caller can fall back
+    /// to the default straight away instead of leaving a missing font saved.
+    /// </summary>
+    public Action<string>? CurrentFontRemoved { get; set; }
 
     FontPickerDialog(string current)
     {
         _current = current.Trim();
-        _all = FontCatalog.WithCurrent(Array.Empty<FontChoice>(), _current);
+        _all = FontCatalog.WithCurrent(Array.Empty<FontChoice>(), _current, UserFonts.List());
 
         Title = "Subtitle font";
         WindowStyle = WindowStyle.None;
@@ -37,14 +45,14 @@ public sealed class FontPickerDialog : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Width = 680;
-        Height = 720;
+        Height = 768;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FontFamily = (FontFamily)Application.Current.FindResource("Lumina.Font.Text");
 
         var title = new TextBlock { Text = "Subtitle font", Style = Res<Style>("Lumina.Text.Section") };
         var body = new TextBlock
         {
-            Text = "Every font installed on this PC, each shown with a Persian and an English sample. Fonts marked Persian can set Persian subtitles by themselves; the others fall back to another face for Persian letters.",
+            Text = "Every font installed on this PC, plus any you add from a file, each shown with a Persian and an English sample. Fonts marked Persian can set Persian subtitles by themselves; the others fall back to another face for Persian letters. An added font works without being installed in Windows.",
             Style = Res<Style>("Lumina.Text.Muted"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 14),
@@ -100,6 +108,13 @@ public sealed class FontPickerDialog : Window
                 "<VirtualizingStackPanel Orientation='Vertical' /></ItemsPanelTemplate>"),
         };
         _list.ItemContainerStyle = RowContainerStyle();
+        _list.GroupStyle.Add(new GroupStyle
+        {
+            HeaderTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(
+                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>" +
+                "<TextBlock Text='{Binding Name}' Style='{StaticResource Lumina.Text.Caption}' Margin='12,12,0,4' />" +
+                "</DataTemplate>"),
+        });
         VirtualizingPanel.SetIsVirtualizing(_list, true);
         VirtualizingPanel.SetVirtualizationMode(_list, VirtualizationMode.Recycling);
         ScrollViewer.SetCanContentScroll(_list, true);
@@ -112,6 +127,39 @@ public sealed class FontPickerDialog : Window
             Padding = new Thickness(6),
             Child = _list,
         };
+
+        var add = new Button
+        {
+            Content = "Add font file...",
+            Style = Res<Style>("Lumina.Btn.Secondary"),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(add, "Add a font file without installing it in Windows");
+        _remove = new Button
+        {
+            Content = "Remove added font",
+            Style = Res<Style>("Lumina.Btn.Secondary"),
+            Margin = new Thickness(10, 0, 0, 0),
+            IsEnabled = false,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(_remove, "Remove the selected added font");
+        _status = new TextBlock
+        {
+            Style = Res<Style>("Lumina.Text.Caption"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 0, 0),
+        };
+        var addRow = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        addRow.Children.Add(add);
+        Grid.SetColumn(_remove, 1);
+        addRow.Children.Add(_remove);
+        Grid.SetColumn(_status, 2);
+        addRow.Children.Add(_status);
+        add.Click += (_, _) => AddFontFiles();
+        _remove.Click += (_, _) => RemoveSelected();
 
         _custom = new TextBox
         {
@@ -155,7 +203,7 @@ public sealed class FontPickerDialog : Window
         foreach (var (el, dock) in new (UIElement, Dock)[]
         {
             (title, Dock.Top), (body, Dock.Top), (_preview, Dock.Top), (tools, Dock.Top),
-            (buttons, Dock.Bottom), (customRow, Dock.Bottom),
+            (buttons, Dock.Bottom), (customRow, Dock.Bottom), (addRow, Dock.Bottom),
         })
         {
             DockPanel.SetDock(el, dock);
@@ -218,7 +266,7 @@ public sealed class FontPickerDialog : Window
             // with the saved name in place, then fills in with the installed families.
             var installed = await Task.Run(FontCatalog.Installed);
             if (!IsVisible) return;
-            _all = FontCatalog.WithCurrent(installed, _current);
+            _all = FontCatalog.WithCurrent(installed, _current, UserFonts.List());
             Refill(keepSelection: true);
         };
     }
@@ -240,7 +288,9 @@ public sealed class FontPickerDialog : Window
     {
         var keep = keepSelection ? SelectedName() ?? _current : null;
         var rows = FontCatalog.Filter(_all, _search.Text, _persianOnly.IsChecked == true);
-        _list.ItemsSource = rows;
+        var view = new System.Windows.Data.ListCollectionView(rows);
+        view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(FontChoice.Section)));
+        _list.ItemsSource = view;
         var at = keep is null ? -1 : rows.FindIndex(f => string.Equals(f.Name, keep, StringComparison.OrdinalIgnoreCase));
         _list.SelectedIndex = at >= 0 ? at : rows.Count > 0 ? 0 : -1;
         if (_list.SelectedItem is { } selected) _list.ScrollIntoView(selected);
@@ -249,15 +299,88 @@ public sealed class FontPickerDialog : Window
 
     void SyncPreview()
     {
-        var name = SelectedName();
-        _use.IsEnabled = name is { Length: > 0 };
-        _preview.Refresh(SubtitleAppearance.FromSettings(), name ?? _current);
+        var selected = _list.SelectedItem as FontChoice;
+        _use.IsEnabled = selected is not null;
+        _remove.IsEnabled = selected is { Uploaded: true };
+        _preview.Refresh(
+            SubtitleAppearance.FromSettings(),
+            selected?.Name ?? _current,
+            selected?.PreviewFamily);
     }
 
-    /// <summary>Show the picker. Returns the chosen font name, or null when cancelled; cancelling changes nothing.</summary>
-    public static string? Pick(Window? owner, string current)
+    void AddFontFiles()
     {
-        var dialog = new FontPickerDialog(current) { Owner = owner };
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Add font file",
+            Filter = "Font files (*.ttf;*.otf;*.ttc)|*.ttf;*.otf;*.ttc|All files (*.*)|*.*",
+            Multiselect = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        FontChoice? added = null;
+        var problems = new List<string>();
+        foreach (var path in dlg.FileNames)
+        {
+            try { added = UserFonts.Import(path); }
+            catch (UserFontException e) { problems.Add(e.Message); }
+        }
+        if (added is not null)
+        {
+            // Rebuild around the new family and land on it, ready to use.
+            _all = FontCatalog.WithCurrent(
+                _all.Where(f => !f.Uploaded && !f.Custom), _current, UserFonts.List());
+            _search.Text = "";
+            Refill(keepSelection: false);
+            var rows = (_list.ItemsSource as System.Windows.Data.ListCollectionView)?.SourceCollection
+                .Cast<FontChoice>().ToList() ?? new List<FontChoice>();
+            var at = rows.FindIndex(f => string.Equals(f.Name, added.Name, StringComparison.OrdinalIgnoreCase));
+            if (at >= 0)
+            {
+                _list.SelectedIndex = at;
+                _list.ScrollIntoView(rows[at]);
+                SyncPreview();
+            }
+            _status.Text = $"Added \"{added.Name}\". It works without being installed in Windows.";
+        }
+        if (problems.Count > 0) _status.Text = string.Join(" ", problems);
+    }
+
+    void RemoveSelected()
+    {
+        if (_list.SelectedItem is not FontChoice { Uploaded: true } selected) return;
+        var inUse = string.Equals(selected.Name, _current, StringComparison.OrdinalIgnoreCase);
+        var body = inUse
+            ? $"Remove \"{selected.Name}\" from Nova Media? It is the current subtitle font, so subtitles go back to the default font."
+            : $"Remove \"{selected.Name}\" from Nova Media? The font file is deleted from Nova Media's folder; nothing in Windows changes.";
+        if (!ConfirmDialog.ConfirmNo(this, "Remove added font?", body, yesText: "Remove", noText: "Keep")) return;
+        try
+        {
+            UserFonts.Remove(selected.Name);
+        }
+        catch (UserFontException e)
+        {
+            _status.Text = e.Message;
+            return;
+        }
+        if (inUse) _current = "";   // gone: it must not reappear as a custom name on the next rebuild
+        _all = FontCatalog.WithCurrent(
+            _all.Where(f => !f.Uploaded && !f.Custom), _current, UserFonts.List());
+        Refill(keepSelection: true);
+        if (inUse)
+        {
+            CurrentFontRemoved?.Invoke(selected.Name);
+            _status.Text = $"Removed \"{selected.Name}\". Subtitles are back to the default font.";
+        }
+        else _status.Text = $"Removed \"{selected.Name}\".";
+    }
+
+    /// <summary>
+    /// Show the picker. Returns the chosen font name, or null when cancelled; cancelling changes
+    /// no setting, though a font added or removed inside stays added or removed.
+    /// </summary>
+    public static string? Pick(Window? owner, string current, Action<string>? currentFontRemoved = null)
+    {
+        var dialog = new FontPickerDialog(current) { Owner = owner, CurrentFontRemoved = currentFontRemoved };
         return dialog.ShowDialog() == true ? dialog.Chosen : null;
     }
 
@@ -309,9 +432,9 @@ public sealed class FontPickerDialog : Window
       <ColumnDefinition Width='Auto' />
     </Grid.ColumnDefinitions>
     <StackPanel>
-      <TextBlock Text='{Binding Name}' FontFamily='{Binding Name}' FontSize='16' FontWeight='SemiBold'
+      <TextBlock Text='{Binding Name}' FontFamily='{Binding Family}' FontSize='16' FontWeight='SemiBold'
                  Foreground='{DynamicResource Lumina.Brush.Text}' TextTrimming='CharacterEllipsis' />
-      <TextBlock FontFamily='{Binding Name}' FontSize='15' Margin='0,3,0,0'
+      <TextBlock FontFamily='{Binding Family}' FontSize='15' Margin='0,3,0,0'
                  Foreground='{DynamicResource Lumina.Brush.TextMuted}' TextTrimming='CharacterEllipsis'>
         <Run Text='بعضی راه ها را فقط یک بار میشود رفت.' /><Run Text='   The quick brown fox' />
       </TextBlock>
@@ -324,6 +447,10 @@ public sealed class FontPickerDialog : Window
               Background='{DynamicResource Lumina.Brush.SurfaceHover}'>
         <TextBlock Text='Custom' FontSize='11' FontWeight='SemiBold' Foreground='{DynamicResource Lumina.Brush.TextMuted}' />
       </Border>
+      <Border x:Name='AddedBadge' CornerRadius='9' Padding='8,2,8,3' Margin='6,0,0,0'
+              Background='{DynamicResource Lumina.Brush.SurfaceHover}'>
+        <TextBlock Text='Added' FontSize='11' FontWeight='SemiBold' Foreground='{DynamicResource Lumina.Brush.TextMuted}' />
+      </Border>
     </StackPanel>
   </Grid>
   <DataTemplate.Triggers>
@@ -332,6 +459,9 @@ public sealed class FontPickerDialog : Window
     </DataTrigger>
     <DataTrigger Binding='{Binding Custom}' Value='False'>
       <Setter TargetName='CustomBadge' Property='Visibility' Value='Collapsed' />
+    </DataTrigger>
+    <DataTrigger Binding='{Binding Uploaded}' Value='False'>
+      <Setter TargetName='AddedBadge' Property='Visibility' Value='Collapsed' />
     </DataTrigger>
   </DataTemplate.Triggers>
 </DataTemplate>";

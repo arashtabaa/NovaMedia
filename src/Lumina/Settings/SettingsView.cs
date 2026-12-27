@@ -409,7 +409,8 @@ public sealed class SettingsView : UserControl
         void Show(string font)
         {
             name.Text = font;
-            name.FontFamily = new FontFamily(font);
+            // An added font is not installed in Windows; draw its name from its file.
+            name.FontFamily = Lumina.Subtitles.UserFonts.PreviewFamilyFor(font) ?? new FontFamily(font);
             name.ToolTip = font;
         }
         Show(value);
@@ -423,7 +424,15 @@ public sealed class SettingsView : UserControl
         System.Windows.Automation.AutomationProperties.SetName(choose, "Choose subtitle font");
         choose.Click += (_, _) =>
         {
-            if (FontPickerDialog.Pick(Window.GetWindow(this), AppSettings.Get(d.Key)) is not { Length: > 0 } picked) return;
+            var picked = FontPickerDialog.Pick(Window.GetWindow(this), AppSettings.Get(d.Key), removed =>
+            {
+                // The added font in use was removed inside the picker: fall back at once, say so.
+                var fallback = Lumina.Subtitles.UserFonts.FallbackAfterRemoval(AppSettings.Get(d.Key), removed, d.Default);
+                Show(fallback);
+                Commit(d, fallback);
+                Say($"\"{removed}\" was removed, so subtitles are back to {d.Default}.");
+            });
+            if (picked is not { Length: > 0 }) return;
             Show(picked);
             Commit(d, picked);
         };

@@ -3972,6 +3972,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (_mpv is not { } m) return;
         try
         {
+            // A font added a moment ago sits in this folder; re-setting the directory makes the
+            // running player rescan it before the new family name is asked for.
+            if (key == "subtitles.font") m.Set("sub-fonts-dir", Lumina.Ui.AppFonts.Folder);
             foreach (var (name, value) in Lumina.Subtitles.SubtitleAppearance.FromSettings().LiveProperties(key))
                 m.Set(name, value);
         }

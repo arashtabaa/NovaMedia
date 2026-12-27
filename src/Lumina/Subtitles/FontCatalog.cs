@@ -2,8 +2,22 @@ using System.Windows.Media;
 
 namespace Lumina.Subtitles;
 
-/// <summary>One row in the font picker. Custom marks a saved name that is not an installed family.</summary>
-public sealed record FontChoice(string Name, bool PersianCapable, bool Custom = false);
+/// <summary>
+/// One row in the font picker. Custom marks a saved name that is neither installed nor added;
+/// Uploaded marks a font file the user added to Nova Media's own folder, with its file name.
+/// PreviewFamily is how WPF draws the row: an added font is not installed in Windows, so it
+/// must be loaded from its file or the preview would silently fall back to another face.
+/// </summary>
+public sealed record FontChoice(
+    string Name, bool PersianCapable, bool Custom = false,
+    bool Uploaded = false, string? FileName = null, FontFamily? PreviewFamily = null)
+{
+    /// <summary>The picker's section heading for this row.</summary>
+    public string Section => Uploaded ? "Added fonts" : "Installed fonts";
+
+    /// <summary>The family to draw previews with, resolved from the name when not carried.</summary>
+    public FontFamily Family => PreviewFamily ?? new FontFamily(Name);
+}
 
 /// <summary>
 /// The installed font families for the subtitle font picker, each checked for real Persian
@@ -27,24 +41,34 @@ public static class FontCatalog
     };
 
     /// <summary>True when a character-to-glyph map covers every Persian letter above.</summary>
-    public static bool CoversPersian(IReadOnlyDictionary<int, ushort> characterToGlyphMap) =>
+    public static bool CoversPersian(IDictionary<int, ushort> characterToGlyphMap) =>
         PersianCodepoints.All(characterToGlyphMap.ContainsKey);
 
     /// <summary>
-    /// The list as the picker shows it, in name order with duplicates and blanks removed.
-    /// The saved name is always present: in its alphabetical place when it is an installed
-    /// family, or first and marked custom when it is not, so opening the picker can never lose it.
+    /// The list as the picker shows it: added fonts first in their own section, then installed
+    /// families, each in name order with duplicates and blanks removed. An added family shadows
+    /// an installed one of the same name, since that is the file mpv will read. The saved name
+    /// is always present: in its place when it is added or installed, or first and marked custom
+    /// when it is neither, so opening the picker can never lose it.
     /// </summary>
-    public static List<FontChoice> WithCurrent(IEnumerable<FontChoice> installed, string current)
+    public static List<FontChoice> WithCurrent(
+        IEnumerable<FontChoice> installed, string current, IEnumerable<FontChoice>? uploaded = null)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var list = new List<FontChoice>();
-        foreach (var f in installed)
+        List<FontChoice> Clean(IEnumerable<FontChoice> source)
         {
-            if (string.IsNullOrWhiteSpace(f.Name) || !seen.Add(f.Name.Trim())) continue;
-            list.Add(f with { Name = f.Name.Trim() });
+            var rows = new List<FontChoice>();
+            foreach (var f in source)
+            {
+                if (string.IsNullOrWhiteSpace(f.Name) || !seen.Add(f.Name.Trim())) continue;
+                rows.Add(f with { Name = f.Name.Trim() });
+            }
+            rows.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            return rows;
         }
-        list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+
+        var list = Clean(uploaded ?? Array.Empty<FontChoice>());
+        list.AddRange(Clean(installed));
 
         var name = current.Trim();
         if (name.Length == 0) return list;
@@ -77,7 +101,7 @@ public static class FontCatalog
         return list;
     }
 
-    static bool HasPersianGlyphs(FontFamily family)
+    public static bool HasPersianGlyphs(FontFamily family)
     {
         try
         {
