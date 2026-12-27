@@ -279,20 +279,19 @@ public partial class SnapshotsPage : UserControl
     public static Border CreateTile(Db.Snapshot moment, double width, double height,
         Action onOpen, Action onPlay, Action? onFavorite = null, Action? onDelete = null)
     {
-        var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
+        var imageScale = new ScaleTransform(1, 1);
+        var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = imageScale };
         _ = LoadThumbAsync(image, moment.ImagePath, 640);
 
+        var gradientTop = new GradientStop(Colors.Transparent, 0);
+        var gradientBottom = new GradientStop(Color.FromArgb(0xB8, 0, 0, 0), 1);
         var overlay = new Border
         {
             VerticalAlignment = VerticalAlignment.Bottom,
             Padding = new Thickness(12, 26, 12, 10),
             IsHitTestVisible = false,
             Background = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(Colors.Transparent, 0),
-                    new(Color.FromArgb(0xD9, 0, 0, 0), 1),
-                }, new Point(0, 0), new Point(0, 1)),
+                new GradientStopCollection { gradientTop, gradientBottom }, new Point(0, 0), new Point(0, 1)),
         };
         var overlayText = new StackPanel();
         overlayText.Children.Add(new TextBlock
@@ -301,10 +300,22 @@ public partial class SnapshotsPage : UserControl
             Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 14,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
-        var sub = string.Join("  ·  ", new[] { moment.Sub, moment.PositionSec is { } p ? MediaItem.Clock(p) : "" }
-            .Where(s => s.Length > 0));
-        if (sub.Length > 0)
-            overlayText.Children.Add(new TextBlock { Text = sub, Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12 });
+        // Resting: title and episode only. The scene time joins on hover, exactly once;
+        // there is no timestamp chip anywhere on the tile.
+        string restingSub = moment.Sub ?? "";
+        string hoverSub = string.Join("  ·  ", new[] { moment.Sub, moment.PositionSec is { } p ? MediaItem.Clock(p) : "" }
+            .Where(x => x.Length > 0));
+        TextBlock? subBlock = null;
+        if (hoverSub.Length > 0)
+        {
+            subBlock = new TextBlock
+            {
+                Text = restingSub,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12,
+                Visibility = restingSub.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
+            };
+            overlayText.Children.Add(subBlock);
+        }
         TextBlock? dialogue = null;
         if (!string.IsNullOrWhiteSpace(moment.Dialogue))
         {
@@ -323,18 +334,6 @@ public partial class SnapshotsPage : UserControl
         grid.Children.Add(image);
         grid.Children.Add(overlay);
 
-        if (moment.PositionSec is { } pos)
-        {
-            var chip = new Border
-            {
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 8, 8, 0), Padding = new Thickness(7, 2, 7, 3),
-                CornerRadius = new CornerRadius(999), Background = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)),
-                IsHitTestVisible = false,
-                Child = new TextBlock { Text = MediaItem.Clock(pos), Foreground = Brushes.White, FontSize = 11 },
-            };
-            grid.Children.Add(chip);
-        }
 
         // The app's own primary pill in the user's accent, exactly like Play elsewhere,
         // never a foreign black square over the photo.
@@ -347,6 +346,8 @@ public partial class SnapshotsPage : UserControl
             Cursor = Cursors.Hand, Focusable = true,
             Style = TryStyle("Lumina.Btn.Primary"),
             Content = playIcon,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new ScaleTransform(0.85, 0.85),
         };
         System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
         play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
@@ -367,6 +368,8 @@ public partial class SnapshotsPage : UserControl
             Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
             Style = TryStyle("Lumina.Btn.Secondary"),
             Content = starIcon,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new ScaleTransform(0.85, 0.85),
             ToolTip = favorite ? "Favorited" : "Add to favorites",
             Visibility = onFavorite != null ? Visibility.Visible : Visibility.Collapsed,
         };
@@ -399,12 +402,44 @@ public partial class SnapshotsPage : UserControl
 
         void Reveal(bool on)
         {
-            play.Opacity = on ? 1 : 0;
             play.IsHitTestVisible = on;
-            star.Opacity = on ? 1 : 0;
             star.IsHitTestVisible = on;
+            if (subBlock != null)
+            {
+                subBlock.Text = on ? hoverSub : restingSub;
+                subBlock.Visibility = subBlock.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
             if (dialogue != null) dialogue.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
+            gradientTop.Color = on ? Color.FromArgb(0x59, 0, 0, 0) : Colors.Transparent;
+            gradientBottom.Color = Color.FromArgb(on ? (byte)0xE6 : (byte)0xB8, 0, 0, 0);
+            // One gentle ease for photo, play and star; instant when Windows animation is off.
+            bool animate = SystemParameters.ClientAreaAnimation;
+            void Fade(FrameworkElement el, double to)
+            {
+                if (!animate) { el.BeginAnimation(UIElement.OpacityProperty, null); el.Opacity = to; return; }
+                el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to,
+                    new Duration(TimeSpan.FromMilliseconds(180)))
+                    { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+            }
+            void Scale(ScaleTransform t, double to)
+            {
+                if (!animate)
+                {
+                    t.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    t.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    t.ScaleX = t.ScaleY = to;
+                    return;
+                }
+                var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+                var dur = new Duration(TimeSpan.FromMilliseconds(180));
+                t.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
+                t.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
+            }
+            Fade(play, on ? 1 : 0);
+            Fade(star, on ? 1 : 0);
+            Scale((ScaleTransform)play.RenderTransform, on ? 1 : 0.85);
+            Scale((ScaleTransform)star.RenderTransform, on ? 1 : 0.85);
+            Scale(imageScale, on ? 1.03 : 1);
         }
         tile.Resources["ResetHover"] = (Action)(() => Reveal(false));
         bool KeyboardMode() => Window.GetWindow(tile) is { } w && FocusMode.GetKeyboard(w);

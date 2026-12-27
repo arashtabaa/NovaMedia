@@ -40,7 +40,7 @@ public class ShortcutTests
         var conf = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "input.conf"));
         foreach (var key in snapshot.DefaultKeys)
             Assert.Contains(conf, l => l == key + " script-message lumina-snapshot");
-        Assert.DoesNotContain(conf, l => l.Contains(" screenshot") && !l.Contains("lumina-snapshot"));
+        Assert.DoesNotContain(conf, l => !l.TrimStart().StartsWith("#") && l.Contains(" screenshot") && !l.Contains("lumina-snapshot"));
         Assert.Equal(snapshot.DefaultKeys, Shortcuts.SnapshotHostKeys(None));
     }
 
