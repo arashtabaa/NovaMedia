@@ -37,7 +37,7 @@ public static class VoiceCommands
         new("theme-light", "Switch theme to Light", "Light Theme"),
         new("theme-dark", "Switch theme to Dark", "Dark Theme"),
         new("theme-neon", "Switch theme to Neon Aurora", "Neon Theme"),
-        new("nav-home", "Go to Home", "Show Home"),
+        new("nav-home", "Go to Library", "Show Library"),
         new("nav-movies", "Open Movies", "Show Movies"),
         new("nav-shows", "Open TV shows", "Show TV Shows"),
         new("nav-unwatched", "Open Unwatched", "Show Unwatched"),
@@ -251,15 +251,24 @@ public static class VoiceCommands
         return new string(buf[..n]);
     }
 
-    /// <summary>Builds a closed-set Vosk grammar JSON array (all enabled command phrases + "[unk]") for fast, accurate matching.</summary>
+    // Extra spoken aliases kept alive for backward compatibility (e.g. old "Show Home" alongside new "Show Library").
+    static readonly Dictionary<string, string[]> ExtraAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["nav-home"] = new[] { "show home", "show library" },
+    };
+
+    /// <summary>Builds a closed-set Vosk grammar JSON array (all enabled command phrases + aliases + "[unk]") for fast, accurate matching.</summary>
     public static string BuildGrammarJson(IEnumerable<VoiceCommand> commands)
     {
-        var phrases = commands
-            .Where(c => c.Enabled)
-            .Select(c => Normalize(c.Phrase))
-            .Where(p => p.Length > 0)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var list = new List<string>();
+        foreach (var c in commands.Where(c => c.Enabled))
+        {
+            var norm = Normalize(c.Phrase);
+            if (norm.Length > 0) list.Add(norm);
+            if (ExtraAliases.TryGetValue(c.Target, out var aliases))
+                list.AddRange(aliases);
+        }
+        var phrases = list.Distinct(StringComparer.Ordinal).ToList();
         if (phrases.Count == 0) return "[]";
         phrases.Add("[unk]");
         return JsonSerializer.Serialize(phrases);
@@ -279,6 +288,8 @@ public static class VoiceCommands
         {
             if (!c.Enabled) continue;
             if (Normalize(c.Phrase) == norm) return c;
+            if (ExtraAliases.TryGetValue(c.Target, out var aliases) && aliases.Contains(norm, StringComparer.Ordinal))
+                return c;
         }
         return null;
     }

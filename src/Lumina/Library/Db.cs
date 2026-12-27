@@ -223,6 +223,21 @@ public static class Db
         """
         ALTER TABLE meta ADD COLUMN trailer_key TEXT;
         """,
+        // v15: persistent TMDB <-> IMDb mapping independent of local library meta rows (supports Discover & future stream resolution)
+        """
+        CREATE TABLE IF NOT EXISTS external_ids(
+          kind TEXT NOT NULL,
+          tmdb_id INTEGER,
+          imdb_id TEXT,
+          updated_at INTEGER NOT NULL,
+          CHECK (tmdb_id IS NOT NULL OR (imdb_id IS NOT NULL AND imdb_id != ''))
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS external_ids_kind_tmdb ON external_ids(kind, tmdb_id) WHERE tmdb_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS external_ids_kind_imdb ON external_ids(kind, imdb_id) WHERE imdb_id IS NOT NULL AND imdb_id != '';
+        INSERT OR IGNORE INTO external_ids(kind, tmdb_id, imdb_id, updated_at)
+          SELECT kind, tmdb_id, imdb_id, COALESCE(detail_at, strftime('%s', 'now'))
+          FROM meta WHERE imdb_id IS NOT NULL AND imdb_id != '';
+        """,
     };
 
     public static List<SkipMark> Marks(string scope)
@@ -1347,5 +1362,108 @@ public static class Db
             INSERT INTO watch(media_id,position_sec,watched,played_at) VALUES(@i,@p,@w,@n)
             ON CONFLICT(media_id) DO UPDATE SET position_sec=@p, watched=MAX(watched,@w), played_at=@n
             """, ("@i", mediaId), ("@p", pos), ("@w", watched ? 1 : 0), ("@n", now)).ExecuteNonQuery();
+    }
+
+    // ---- Discover external ID mapping (TMDB <-> IMDb) ----
+
+    /// <summary>
+    /// Stores or merges a TMDB <-> IMDb id mapping without touching the local library <c>meta</c> table.
+    /// Partial unique indexes guarantee uniqueness for whichever non-null identifier is present.
+    /// </summary>
+    public static void SaveExternalId(string kind, long? tmdbId, string? imdbId)
+    {
+        var normKind = kind == "show" || kind == "series" || kind == "tv" ? "show" : "movie";
+        long? cleanTmdb = tmdbId is > 0 ? tmdbId : null;
+        string? cleanImdb = string.IsNullOrWhiteSpace(imdbId) ? null : imdbId.Trim();
+        if (cleanTmdb == null && cleanImdb == null) return;
+
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        if (cleanTmdb != null && cleanImdb != null)
+        {
+            // Remove any conflicting partial rows before upserting the combined mapping.
+            var del = Cmd(c, "DELETE FROM external_ids WHERE kind=@k AND ((tmdb_id=@t AND (imdb_id IS NULL OR imdb_id != @i)) OR (imdb_id=@i AND (tmdb_id IS NULL OR tmdb_id != @t)))",
+                ("@k", normKind), ("@t", cleanTmdb), ("@i", cleanImdb));
+            del.Transaction = tx;
+            del.ExecuteNonQuery();
+
+            var ins = Cmd(c, """
+                INSERT INTO external_ids(kind,tmdb_id,imdb_id,updated_at) VALUES(@k,@t,@i,@n)
+                ON CONFLICT(kind,tmdb_id) WHERE tmdb_id IS NOT NULL DO UPDATE SET imdb_id=@i, updated_at=@n
+                """, ("@k", normKind), ("@t", cleanTmdb), ("@i", cleanImdb), ("@n", now));
+            ins.Transaction = tx;
+            ins.ExecuteNonQuery();
+        }
+        else if (cleanTmdb != null)
+        {
+            var ins = Cmd(c, """
+                INSERT INTO external_ids(kind,tmdb_id,imdb_id,updated_at) VALUES(@k,@t,NULL,@n)
+                ON CONFLICT(kind,tmdb_id) WHERE tmdb_id IS NOT NULL DO UPDATE SET updated_at=@n
+                """, ("@k", normKind), ("@t", cleanTmdb), ("@n", now));
+            ins.Transaction = tx;
+            ins.ExecuteNonQuery();
+        }
+        else
+        {
+            var ins = Cmd(c, """
+                INSERT INTO external_ids(kind,tmdb_id,imdb_id,updated_at) VALUES(@k,NULL,@i,@n)
+                ON CONFLICT(kind,imdb_id) WHERE imdb_id IS NOT NULL AND imdb_id != '' DO UPDATE SET updated_at=@n
+                """, ("@k", normKind), ("@i", cleanImdb), ("@n", now));
+            ins.Transaction = tx;
+            ins.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    public static string? FindImdbId(string kind, long tmdbId)
+    {
+        if (tmdbId <= 0) return null;
+        var normKind = kind == "show" || kind == "series" || kind == "tv" ? "show" : "movie";
+        using var c = Open();
+        var id = Cmd(c, "SELECT imdb_id FROM external_ids WHERE kind=@k AND tmdb_id=@t AND imdb_id IS NOT NULL AND imdb_id != ''",
+            ("@k", normKind), ("@t", tmdbId)).ExecuteScalar() as string;
+        if (!string.IsNullOrEmpty(id)) return id;
+        return Cmd(c, "SELECT imdb_id FROM meta WHERE kind=@k AND tmdb_id=@t AND imdb_id IS NOT NULL AND imdb_id != ''",
+            ("@k", normKind), ("@t", tmdbId)).ExecuteScalar() as string;
+    }
+
+    public static long? FindTmdbId(string kind, string imdbId)
+    {
+        if (string.IsNullOrWhiteSpace(imdbId)) return null;
+        var normKind = kind == "show" || kind == "series" || kind == "tv" ? "show" : "movie";
+        var clean = imdbId.Trim();
+        using var c = Open();
+        var val = Cmd(c, "SELECT tmdb_id FROM external_ids WHERE kind=@k AND imdb_id=@i AND tmdb_id IS NOT NULL",
+            ("@k", normKind), ("@i", clean)).ExecuteScalar();
+        if (val is long l && l > 0) return l;
+        var mVal = Cmd(c, "SELECT tmdb_id FROM meta WHERE kind=@k AND imdb_id=@i AND tmdb_id > 0",
+            ("@k", normKind), ("@i", clean)).ExecuteScalar();
+        return mVal is long ml && ml > 0 ? ml : null;
+    }
+
+    /// <summary>Matches a Discover title against local library <c>media</c> rows (by TMDB id, IMDb id, or title+year).</summary>
+    public static LibraryEntry? FindLocalEntry(string kind, long? tmdbId, string? imdbId, string? title, int? year)
+    {
+        var normKind = kind == "show" || kind == "series" || kind == "tv" ? "show" : "movie";
+        long? resolvedTmdb = tmdbId is > 0 ? tmdbId : (imdbId != null ? FindTmdbId(normKind, imdbId) : null);
+        var entries = LibraryEntry.Build(List()).Where(e => e.Kind == normKind).ToList();
+        if (resolvedTmdb is > 0)
+        {
+            var byId = entries.FirstOrDefault(e => e.TmdbId == resolvedTmdb.Value);
+            if (byId != null) return byId;
+        }
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            var clean = title.Trim();
+            if (year is > 0)
+            {
+                var exact = entries.FirstOrDefault(e => string.Equals(e.Title, clean, StringComparison.OrdinalIgnoreCase) && e.Year == year);
+                if (exact != null) return exact;
+            }
+            return entries.FirstOrDefault(e => string.Equals(e.Title, clean, StringComparison.OrdinalIgnoreCase) && (e.Year == null || year == null));
+        }
+        return null;
     }
 }

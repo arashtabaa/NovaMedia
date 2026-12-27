@@ -2,6 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                     xmlns:lib="clr-namespace:Lumina.Library"
+                    xmlns:disc="clr-namespace:Lumina.Discover"
                     xmlns:app="clr-namespace:Lumina">
 
     <!-- ===== Shelf and grid item container: no selection chrome, a quiet lift on hover, an accent ring on keyboard focus ===== -->
@@ -208,6 +209,107 @@
         </Grid>
     </DataTemplate>
 
+    <!-- ===== Discover poster card (independent of local LibraryEntry/MediaItem) ===== -->
+    <DataTemplate x:Key="Lumina.DiscoverPosterCard" DataType="{x:Type disc:CatalogItem}">
+        <StackPanel Width="{StaticResource Lumina.Size.PosterW}" Background="Transparent">
+            <Grid Height="{StaticResource Lumina.Size.PosterH}">
+                <Grid>
+                    <Grid.Clip><RectangleGeometry Rect="0,0,220,330" RadiusX="10" RadiusY="10" /></Grid.Clip>
+                    <Border CornerRadius="{StaticResource Lumina.Radius.Poster}" Background="{DynamicResource Lumina.Brush.Surface}"
+                            BorderThickness="1" BorderBrush="{DynamicResource Lumina.Brush.Border}" />
+                    <Border x:Name="Art" CornerRadius="{StaticResource Lumina.Radius.Poster}" RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="ArtKbScale" ScaleX="1" ScaleY="1" />
+                                <ScaleTransform x:Name="ArtHoverScale" ScaleX="1" ScaleY="1" />
+                            </TransformGroup>
+                        </Border.RenderTransform>
+                        <Border.Background>
+                            <ImageBrush ImageSource="{Binding LocalPosterPath, Converter={x:Static app:Conv.SharedImage}, ConverterParameter=440}" Stretch="UniformToFill" />
+                        </Border.Background>
+                    </Border>
+                    <TextBlock x:Name="NoArt" Visibility="Collapsed" Text="{Binding Title}" TextWrapping="Wrap" TextAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Margin="14" VerticalAlignment="Center" HorizontalAlignment="Center"
+                               FontFamily="{StaticResource Lumina.Font.Display}" FontSize="{StaticResource Lumina.FontSize.Subtitle}"
+                               FontWeight="Normal" Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                    <Border Visibility="{Binding InLibrary, Converter={x:Static app:Conv.BoolToVisible}}"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="8,3" CornerRadius="8"
+                            Background="#DD0E1016" BorderThickness="1" BorderBrush="{DynamicResource Lumina.Brush.Accent}">
+                        <TextBlock Text="In Library" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Lumina.Brush.Accent}" />
+                    </Border>
+                    <Border HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Padding="11,34,11,10">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0" />
+                                <GradientStop Color="#990B0D12" Offset="0.55" />
+                                <GradientStop Color="#E60B0D12" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <StackPanel>
+                            <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="#F6F7FA"
+                                       TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding YearText}" FontSize="11.5" FontWeight="Medium" Foreground="#CFD5E1"
+                                           VerticalAlignment="Center"
+                                           Visibility="{Binding YearText, Converter={x:Static app:Conv.NullToCollapsed}}" />
+                                <TextBlock Text="•" FontSize="11" Foreground="#9AA3B5" Margin="6,0,6,0" VerticalAlignment="Center"
+                                           Visibility="{Binding HasYearAndRating, Converter={x:Static app:Conv.BoolToVisible}}" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                            Visibility="{Binding RatingText, Converter={x:Static app:Conv.NullToCollapsed}}">
+                                    <Path Data="M 5,0 L 6.45,3.25 L 10,3.6 L 7.3,6.05 L 8.05,9.55 L 5,7.75 L 1.95,9.55 L 2.7,6.05 L 0,3.6 L 3.55,3.25 Z"
+                                          Fill="#FFF5C518" Width="12" Height="12" Stretch="Uniform"
+                                          Margin="0,-0.5,4,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding RatingText}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFF5F7FA"
+                                               LineHeight="14" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="TrailerSpinWrap" Visibility="Collapsed" IsHitTestVisible="False" Background="Transparent">
+                        <Grid Width="34" Height="34" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid.RenderTransform><RotateTransform x:Name="DiscTrailerSpinRot" Angle="0" /></Grid.RenderTransform>
+                            <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
+                            <Path Data="M 17,3 A 14,14 0 0 1 31,17" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Border x:Name="Ring" IsHitTestVisible="False" CornerRadius="{StaticResource Lumina.Radius.Poster}" Margin="0" BorderThickness="2" BorderBrush="Transparent" />
+            </Grid>
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding LocalPosterPath}" Value="{x:Null}">
+                <Setter TargetName="NoArt" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding (app:TrailerLoading.IsActive), RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                <Setter TargetName="TrailerSpinWrap" Property="Visibility" Value="Visible" />
+                <DataTrigger.EnterActions>
+                    <BeginStoryboard x:Name="DiscPosterSpinStory">
+                        <Storyboard RepeatBehavior="Forever">
+                            <DoubleAnimation Storyboard.TargetName="DiscTrailerSpinRot" Storyboard.TargetProperty="Angle" From="0" To="360" Duration="0:0:0.85" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </DataTrigger.EnterActions>
+                <DataTrigger.ExitActions>
+                    <StopStoryboard BeginStoryboardName="DiscPosterSpinStory" />
+                </DataTrigger.ExitActions>
+            </DataTrigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True" />
+                    <Condition Binding="{Binding (app:FocusMode.Keyboard), RelativeSource={RelativeSource AncestorType=Window}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource Lumina.Brush.AccentGradient}" />
+            </MultiDataTrigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True" />
+                    <Condition Binding="{Binding (app:FocusMode.Keyboard), RelativeSource={RelativeSource AncestorType=Window}}" Value="False" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource Lumina.Brush.AccentGradient}" />
+            </MultiDataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
     <!-- ===== Poster card (a movie or a whole show) ===== -->
     <DataTemplate x:Key="Lumina.PosterCard" DataType="{x:Type lib:LibraryEntry}">
         <StackPanel Width="{StaticResource Lumina.Size.PosterW}" Background="Transparent">
@@ -238,15 +340,12 @@
                     </Border>
                     <ProgressBar Style="{StaticResource Lumina.Progress}" Value="{Binding Percent, Mode=OneWay}" VerticalAlignment="Bottom" Margin="10,0,10,9"
                                  Visibility="{Binding Percent, Converter={x:Static app:Conv.PositiveToVisible}}" />
-                    <Border x:Name="TrailerSpinWrap" Visibility="Collapsed" IsHitTestVisible="False" Background="#88000000">
-                        <Border Width="54" Height="54" CornerRadius="27" Background="#D810131A" BorderThickness="1" BorderBrush="#33FFFFFF"
-                                HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Grid Width="32" Height="32" RenderTransformOrigin="0.5,0.5">
-                                <Grid.RenderTransform><RotateTransform x:Name="TrailerSpinRot" Angle="0" /></Grid.RenderTransform>
-                                <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
-                                <Path Data="M 16,3 A 13,13 0 0 1 29,16" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                            </Grid>
-                        </Border>
+                    <Border x:Name="TrailerSpinWrap" Visibility="Collapsed" IsHitTestVisible="False" Background="Transparent">
+                        <Grid Width="34" Height="34" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid.RenderTransform><RotateTransform x:Name="TrailerSpinRot" Angle="0" /></Grid.RenderTransform>
+                            <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
+                            <Path Data="M 17,3 A 14,14 0 0 1 31,17" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        </Grid>
                     </Border>
                 </Grid>
                 <Border x:Name="Ring" IsHitTestVisible="False" CornerRadius="{StaticResource Lumina.Radius.Poster}" Margin="0" BorderThickness="2" BorderBrush="Transparent" />
@@ -446,15 +545,12 @@
                 </Border>
                 <ProgressBar Style="{StaticResource Lumina.Progress}" Value="{Binding HeroPercent, Mode=OneWay}" VerticalAlignment="Bottom" Margin="14,0,14,12"
                              Visibility="{Binding HeroPercent, Converter={x:Static app:Conv.PositiveToVisible}}" />
-                <Border x:Name="TrailerSpinWrap" Visibility="Collapsed" IsHitTestVisible="False" CornerRadius="{StaticResource Lumina.Radius.Surface}" Background="#88000000">
-                    <Border Width="54" Height="54" CornerRadius="27" Background="#D810131A" BorderThickness="1" BorderBrush="#33FFFFFF"
-                            HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Grid Width="32" Height="32" RenderTransformOrigin="0.5,0.5">
-                            <Grid.RenderTransform><RotateTransform x:Name="HeroTrailerSpinRot" Angle="0" /></Grid.RenderTransform>
-                            <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
-                            <Path Data="M 16,3 A 13,13 0 0 1 29,16" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                        </Grid>
-                    </Border>
+                <Border x:Name="TrailerSpinWrap" Visibility="Collapsed" IsHitTestVisible="False" CornerRadius="{StaticResource Lumina.Radius.Surface}" Background="Transparent">
+                    <Grid Width="34" Height="34" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Grid.RenderTransform><RotateTransform x:Name="HeroTrailerSpinRot" Angle="0" /></Grid.RenderTransform>
+                        <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
+                        <Path Data="M 17,3 A 14,14 0 0 1 31,17" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Grid>
                 </Border>
                 <Border x:Name="Ring" IsHitTestVisible="False" CornerRadius="{StaticResource Lumina.Radius.Surface}" Margin="0" BorderThickness="2" BorderBrush="Transparent" />
             </Grid>

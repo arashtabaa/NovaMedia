@@ -257,7 +257,7 @@ public partial class HeroBillboard : UserControl
     {
         var en = slide.Entry;
 
-        BitmapImage? logo = null;
+        System.Windows.Media.Imaging.BitmapSource? logo = null;
         if (slide.LogoPath is { } lp && File.Exists(lp)) logo = LoadLogo(lp);
         LogoImg.Source = logo;
         LogoImg.Visibility = logo != null ? Visibility.Visible : Visibility.Collapsed;
@@ -507,7 +507,7 @@ public partial class HeroBillboard : UserControl
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    static BitmapImage? LoadLogo(string path)
+    static System.Windows.Media.Imaging.BitmapSource? LoadLogo(string path)
     {
         try
         {
@@ -517,7 +517,7 @@ public partial class HeroBillboard : UserControl
             img.UriSource = new Uri(path);
             img.EndInit();
             img.Freeze();
-            return img;
+            return DiscoverDetailsView.NormalizeDpiIfNeeded(img);
         }
         catch (Exception e) when (e is IOException or NotSupportedException) { return null; }
     }

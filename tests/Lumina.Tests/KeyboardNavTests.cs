@@ -263,7 +263,8 @@ public class KeyboardNavTests : IDisposable
                 Assert.IsType<ListBoxItem>(Keyboard.FocusedElement);
 
                 // Navigate to TV Show ("Show") via the top bar -> TV shows -> Enter -> Down into Episodes
-                Press(win, Key.Up); // top bar (Home is current)
+                Press(win, Key.Up); // top bar (Library is current)
+                Press(win, Key.Right); // Discover
                 Press(win, Key.Right); // Movies
                 Press(win, Key.Right); // TV shows
                 Press(win, Key.Enter); // Activate TV shows
@@ -669,7 +670,8 @@ public class KeyboardNavTests : IDisposable
             var dCast = Assert.IsType<ListBox>(win.FindName("DCast"));
 
             // Open Movies -> Movie One -> Details
-            Press(win, Key.Left); // top bar (NavHome)
+            Press(win, Key.Left); // top bar (NavHome / Library)
+            Press(win, Key.Right); // NavDiscover
             Press(win, Key.Right); // NavMovies
             Press(win, Key.Enter); // Activate Movies
             Pump(200);
@@ -1077,8 +1079,8 @@ public class KeyboardNavTests : IDisposable
             Assert.Equal(0.0, searchInputWrap.Opacity, 0.05);
             Assert.Equal(Visibility.Collapsed, keyPadHost.Visibility);
 
-            // Walking right along top bar reaches SearchBox (still collapsed) and continues smoothly to MenuBtn
-            for (int i = 0; i < 6; i++) Press(win, Key.Right);
+            // Walking right along top bar (7 nav pills: Home..Discover) reaches SearchBox (still collapsed) and continues smoothly to MenuBtn
+            for (int i = 0; i < 7; i++) Press(win, Key.Right);
             Assert.Same(searchBox, Keyboard.FocusedElement);
             Assert.Equal(38.0, searchField.Width, 0.5);
 

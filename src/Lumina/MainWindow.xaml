@@ -271,8 +271,11 @@
 
                     <!-- The five everyday sections as pills; exactly one is current. -->
                     <StackPanel x:Name="NavRow" Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
-                    <RadioButton x:Name="NavHome" Content="Home" GroupName="nav" IsChecked="True" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="home">
-                        <RadioButton.Tag><ui:SymbolIcon x:Name="NavHomeIcon" Symbol="Home24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
+                    <RadioButton x:Name="NavHome" Content="Library" GroupName="nav" IsChecked="True" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="home">
+                        <RadioButton.Tag><ui:SymbolIcon x:Name="NavHomeIcon" Symbol="Library24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
+                    </RadioButton>
+                    <RadioButton x:Name="NavDiscover" Content="Discover" GroupName="nav" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="discover">
+                        <RadioButton.Tag><ui:SymbolIcon x:Name="NavDiscoverIcon" Symbol="Globe24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
                     </RadioButton>
                     <RadioButton x:Name="NavMovies" Content="Movies" GroupName="nav" Style="{StaticResource Lumina.Nav.Pill}" Click="OnNav" CommandParameter="movies">
                         <RadioButton.Tag><ui:SymbolIcon x:Name="NavMoviesIcon" Symbol="VideoClip24" FontSize="17" Margin="0,0,8,0" /></RadioButton.Tag>
@@ -770,12 +773,12 @@
                                 Click="OnDetailsBack" ToolTip="Back" AutomationProperties.Name="Back">
                             <ui:SymbolIcon Symbol="ArrowLeft24" FontSize="18" Foreground="White" />
                         </Button>
-                        <Border x:Name="DHeroTrailerSpin" Width="60" Height="60" CornerRadius="30" Background="#CC10131A" BorderThickness="1" BorderBrush="#33FFFFFF"
+                        <Border x:Name="DHeroTrailerSpin" Width="64" Height="64" Background="Transparent" BorderThickness="0"
                                 HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,120" Visibility="Collapsed" IsHitTestVisible="False">
-                            <Grid Width="34" Height="34" RenderTransformOrigin="0.5,0.5">
+                            <Grid Width="52" Height="52" RenderTransformOrigin="0.5,0.5">
                                 <Grid.RenderTransform><RotateTransform x:Name="DHeroSpinRot" Angle="0" /></Grid.RenderTransform>
-                                <Ellipse Stroke="#30FFFFFF" StrokeThickness="3" />
-                                <Path Data="M 17,3 A 14,14 0 0 1 31,17" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                <Ellipse Stroke="#38FFFFFF" StrokeThickness="4" />
+                                <Path Data="M 26,2 A 24,24 0 0 1 50,26" Stroke="{DynamicResource Lumina.Brush.Accent}" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
                             </Grid>
                         </Border>
                         <Grid VerticalAlignment="Bottom" Margin="44,0,44,26">
@@ -917,6 +920,12 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <!-- Discover (online catalog: TMDB primary with automatic Cinemeta fallback) -->
+            <app:DiscoverPage x:Name="DiscoverPage" Margin="0,64,0,0" Visibility="Collapsed" />
+
+            <!-- Independent Discover details view (no dependency on local file-centric DetailsPage) -->
+            <app:DiscoverDetailsView x:Name="DiscoverDetailsPage" Margin="0,64,0,0" Visibility="Collapsed" />
 
             <!-- Settings: the view is built from Settings/Catalog.cs -->
             <Border x:Name="SettingsPage" Margin="36,74,36,0" Visibility="Collapsed" />

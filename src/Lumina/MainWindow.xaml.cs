@@ -77,7 +77,7 @@ public record FolderRow(string Path, string Info, bool Locked = false)
 
 public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 {
-    enum Page { Home, Library, Details, Folders, Playlists, Settings }
+    enum Page { Home, Discover, DiscoverDetails, Library, Details, Folders, Playlists, Settings }
 
     Mpv? _mpv;
     readonly Fullscreen _fs;
@@ -168,7 +168,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     // ================= top bar =================
 
     /// <summary>Every control the arrow keys walk along in the top bar, left to right.</summary>
-    FrameworkElement[] HeaderItems => new FrameworkElement[] { NavHome, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, SearchBox, MenuBtn }
+    FrameworkElement[] HeaderItems => new FrameworkElement[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, SearchBox, MenuBtn }
         .Where(x => x.IsVisible && x.IsEnabled).ToArray();
 
     /// <summary>Moves the arrow keys along the top bar, one control at a time.</summary>
@@ -373,7 +373,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         bool room = ActualWidth >= 1260;
         Wordmark.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var icon in new[] { NavHomeIcon, NavMoviesIcon, NavShowsIcon, NavResumeIcon, NavUnwatchedIcon, NavPlaylistsIcon })
+        foreach (var icon in new[] { NavHomeIcon, NavDiscoverIcon, NavMoviesIcon, NavShowsIcon, NavResumeIcon, NavUnwatchedIcon, NavPlaylistsIcon })
             icon.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
         if (_searchExpanded) SearchField.Width = ExpandedSearchWidth;
         FitBillboard();
@@ -842,7 +842,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Focus();
     }
 
-    FrameworkElement[] AllPages => new FrameworkElement[] { HomePage, LibraryPage, DetailsPage, FoldersPage, PlaylistsPage, SettingsPage };
+    FrameworkElement[] AllPages => new FrameworkElement[] { HomePage, DiscoverPage, DiscoverDetailsPage, LibraryPage, DetailsPage, FoldersPage, PlaylistsPage, SettingsPage };
     readonly System.Collections.ObjectModel.ObservableCollection<PlaylistRow> _playlistRows = new();
     readonly PlaybackQueue _queue = new();
     string _playingPath = "";
@@ -892,7 +892,30 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (Environment.GetEnvironmentVariable("LUMINA_SEED_ROOT") is { Length: > 0 } seed) Db.AddRoot(seed);
         Closing += OnWindowClosing;
         Application.Current.SessionEnding += (_, _) => _quitting = true;       // Windows is signing out or shutting down: never hold that up
-        Closed += (_, _) => { DisposeIntro(); FloatingToast.CloseCurrent(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
+        DiscoverPage.ItemInvoked += async item =>
+        {
+            ShowPage(Page.DiscoverDetails);
+            await DiscoverDetailsPage.ShowAsync(item);
+        };
+        DiscoverPage.OpenSettingsRequested += () => Navigate("settings");
+        DiscoverPage.HeaderFocusRequested += () => FocusHeader();
+        DiscoverPage.ClearHeaderSearchRequested += ClearSearchQuietly;
+        DiscoverDetailsPage.BackRequested += () =>
+        {
+            DiscoverDetailsPage.CancelAll();
+            SetNav("discover");
+            ShowPage(Page.Discover);
+            _ = DiscoverPage.ActivateAsync();
+        };
+        DiscoverDetailsPage.PlayFromLibraryRequested += entry =>
+        {
+            DiscoverDetailsPage.CancelAll();
+            OpenEntry(entry);
+        };
+        DiscoverDetailsPage.TrailerRequested += (title, key) => PlayDiscoverTrailer(title, key);
+        DiscoverDetailsPage.TrailerCancelRequested += CloseTrailer;
+        DiscoverDetailsPage.HeaderFocusRequested += () => FocusHeader();
+        Closed += (_, _) => { DisposeIntro(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
         // Swallow intro-skip clicks/keys (including release & auto-repeat) before any player/browse/shelf handler sees them.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(OnIntroPreviewMouseDown), handledEventsToo: true);
         AddHandler(PreviewMouseUpEvent, new MouseButtonEventHandler(OnIntroPreviewMouseUp), handledEventsToo: true);
@@ -1589,6 +1612,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var target = p switch
         {
             Page.Home => (FrameworkElement)HomePage,
+            Page.Discover => DiscoverPage,
+            Page.DiscoverDetails => DiscoverDetailsPage,
             Page.Library => LibraryPage,
             Page.Details => DetailsPage,
             Page.Folders => FoldersPage,
@@ -1721,7 +1746,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         for (var cur = d; cur != null && cur != Pages; cur = VisualTreeHelper.GetParent(cur))
         {
-            if (cur is ScrollViewer sv && (sv == HomePage || sv == LibraryPage || sv == DetailsPage || sv == FoldersPage || sv == PlaylistsPage || sv.IsDescendantOf(SettingsPage)))
+            if (cur is ScrollViewer sv && (sv == HomePage || sv == LibraryPage || sv == DetailsPage || sv == FoldersPage || sv == PlaylistsPage || sv == DiscoverPage.ScrollHost || sv.IsDescendantOf(SettingsPage)))
                 return sv;
         }
         return null;
@@ -1849,6 +1874,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     if (RestoreListFocusNoVerticalJump(DCast, castIdx, DetailsPage, dy)) return true;
                 }
                 return DPlay.Focus();
+            case Page.Discover:
+                DiscoverPage.FocusInitial();
+                return true;
+            case Page.DiscoverDetails:
+                return DiscoverDetailsPage.FocusPrimaryAction();
             case Page.Folders:
                 return FirstFocusable(FoldersPage)?.Focus() == true;
             case Page.Playlists:
@@ -1872,7 +1902,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     bool FocusHeader()
     {
-        var active = new[] { NavHome, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }
+        var active = new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }
             .FirstOrDefault(r => r.IsChecked == true && r.IsVisible)
             ?? NavHome;
         return active.Focus();
@@ -1958,7 +1988,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         if (e.Key is Key.Escape or Key.BrowserBack)
         {
-            if (_page == Page.Details)
+            if (_page == Page.DiscoverDetails)
+            {
+                DiscoverDetailsPage.CancelAll();
+                SetNav("discover");
+                ShowPage(Page.Discover);
+                _ = DiscoverPage.ActivateAsync();
+                e.Handled = true;
+            }
+            else if (_page == Page.Details)
             {
                 OnDetailsBack(this, new RoutedEventArgs());
                 e.Handled = true;
@@ -2031,6 +2069,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 HeaderTraverse(fe, e.Key == Key.Right);
                 e.Handled = true;
             }
+            return;
+        }
+
+        // If GenreBox dropdown is open in Discover, let it process Up/Down/Enter/Escape natively.
+        if (_page == Page.Discover && DiscoverPage.IsGenreDropDownOpen)
+            return;
+
+        // Discover details page: deterministic D-Pad / arrow navigation with bottom clamping.
+        if (_page == Page.DiscoverDetails && focused is UIElement discDetFocused && DiscoverDetailsPage.HandleArrowNavigation(e.Key, discDetFocused))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // Discover page: Up/Down between poster rows and FilterBar; Left/Right across FilterBar & Clear filters.
+        if (_page == Page.Discover && focused is UIElement discFocused && DiscoverPage.HandleArrowNavigation(e.Key, discFocused))
+        {
+            e.Handled = true;
             return;
         }
 
@@ -2470,7 +2526,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _navHovered = null;
             UpdateNavPreview();
         };
-        foreach (var r in new[] { NavHome, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists })
+        foreach (var r in new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists })
         {
             r.MouseEnter += (_, _) =>
             {
@@ -2492,11 +2548,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void UpdateNavPreview()
     {
-        var pills = new[] { NavHome, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists };
+        var pills = new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists };
         RadioButton? target = null;
         if (FocusMode.GetKeyboard(this))
+        {
             target = pills.FirstOrDefault(r => r.IsKeyboardFocused);
-        target ??= _navHovered ?? pills.FirstOrDefault(r => r.IsMouseOver);
+        }
+        else
+        {
+            if (_navHovered != null && !NavRow.IsMouseOver) _navHovered = null;
+            target = _navHovered ?? pills.FirstOrDefault(r => r.IsMouseOver);
+        }
 
         foreach (var r in pills)
         {
@@ -2508,12 +2570,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void SetNav(string key)
     {
         _navKey = key;
+        if (!NavRow.IsMouseOver) _navHovered = null;
+        UpdateNavPreview();
         var radio = key switch
         {
-            "home" => NavHome, "movies" => NavMovies, "shows" => NavShows, "resume" => NavResume, "unwatched" => NavUnwatched, "playlists" => NavPlaylists, _ => null,
+            "home" => NavHome, "discover" => NavDiscover, "movies" => NavMovies, "shows" => NavShows, "resume" => NavResume, "unwatched" => NavUnwatched, "playlists" => NavPlaylists, _ => null,
         };
         if (radio != null) radio.IsChecked = true;
-        else foreach (var r in new[] { NavHome, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }) r.IsChecked = false;
+        else foreach (var r in new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists }) r.IsChecked = false;
 
         // The sections that live behind the menu wear the accent on the menu button, so the current place is never a mystery.
         var inMenu = key is "folders" or "settings";
@@ -2525,6 +2589,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void ClearSearchQuietly()
     {
+        DiscoverPage.ClearSearchStateQuietly();
         if (SearchBox.Text.Length == 0) return;
         _quietSearch = true;
         SearchBox.Clear();
@@ -2535,6 +2600,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void Navigate(string key)
     {
         if (key != "settings") _micMonitor.Stop();
+        if (key != "discover") { DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); }
         _detailsKey = null;
         ClearSearchQuietly();
         ClearPersonReturn();
@@ -2542,6 +2608,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         switch (key)
         {
             case "home": ClearHomePosition(); ShowPage(Page.Home); SmoothScroll.SnapTo(HomePage, 0); break;
+            case "discover": ClearHomePosition(); ShowPage(Page.Discover); _ = DiscoverPage.ActivateAsync(focusFirst: FocusMode.GetKeyboard(this)); break;
             case "movies": case "shows": case "resume": case "unwatched": case "favourites": case "toprated":
                 ClearHomePosition();
                 _libMode = key;
@@ -2746,7 +2813,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // The field takes the focus back when the keys had it, so the arrow keys carry on from the search field.
         // If search results are showing, jump straight to the first result poster.
         var inKeys = Keyboard.FocusedElement is DependencyObject d && KeyPadHost.IsAncestorOf(d);
-        var toResults = _page == Page.Library && _libMode == "search" && (LibGrid.Items.Count > 0 || LibList.Items.Count > 0);
+        var toResults = (_page == Page.Library && _libMode == "search" && (LibGrid.Items.Count > 0 || LibList.Items.Count > 0))
+            || (_page == Page.Discover && DiscoverPage.HasResults);
         KeyPadHost.Child = null;
         KeyPadHost.Visibility = Visibility.Collapsed;
         SetSearchExpanded(false);
@@ -2754,6 +2822,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             Dispatcher.BeginInvoke(() =>
             {
+                if (_page == Page.Discover) { DiscoverPage.FocusFirstPoster(); return; }
                 if (LibGrid.Visibility == Visibility.Visible && FocusListItem(LibGrid, 0)) return;
                 if (LibList.Visibility == Visibility.Visible && FocusListItem(LibList, 0)) return;
             }, System.Windows.Threading.DispatcherPriority.Input);
@@ -2773,6 +2842,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (_quietSearch) return;
         if (!_searchExpanded && SearchBox.Text.Length > 0 && SearchBox.IsKeyboardFocused) SetSearchExpanded(true);
         _query = SearchBox.Text.Trim();
+        if (_page is Page.Discover or Page.DiscoverDetails)
+        {
+            if (_page == Page.DiscoverDetails)
+            {
+                DiscoverDetailsPage.CancelAll();
+                SetNav("discover");
+                ShowPage(Page.Discover);
+            }
+            DiscoverPage.SetSearchQuery(_query, immediate: false, focusFirstOnComplete: false);
+            return;
+        }
         if (_query.Length == 0)
         {
             if (_libMode == "search" || _page == Page.Library && _navKey == "") Navigate("home");
@@ -3144,11 +3224,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             DBackdrop.Source = null;
             DLogo.Source = null;
             DLogo.Visibility = Visibility.Collapsed;
-            DTitle.Text = en.Title;
-            DTitle.Visibility = Visibility.Visible;
-
             heroPath = en.HeroImage;
             logoPath = !en.TitleEdited && detail?.Logo is { } lp ? Db.ArtPath(lp) : null;
+            DTitle.Text = en.Title;
+            // Avoid flashing plain text before the cached logo finishes decoding.
+            DTitle.Visibility = logoPath != null && File.Exists(logoPath) ? Visibility.Hidden : Visibility.Visible;
 
             if (detail is { Cast.Count: > 0 })
             {
@@ -3202,11 +3282,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var heroTask = !string.IsNullOrWhiteSpace(heroPath)
             ? Task.Run(() => File.Exists(heroPath) ? TryLoadImage(heroPath, maxDecodeWidth: 1920) : null)
-            : Task.FromResult<BitmapImage?>(null);
+            : Task.FromResult<BitmapSource?>(null);
 
         var logoTask = !string.IsNullOrWhiteSpace(logoPath)
-            ? Task.Run(() => File.Exists(logoPath) ? TryLoadImage(logoPath, maxDecodeWidth: 520) : null)
-            : Task.FromResult<BitmapImage?>(null);
+            ? Task.Run(() => File.Exists(logoPath) ? TryLoadImage(logoPath, maxDecodeWidth: 520, normalizeDpi: true) : null)
+            : Task.FromResult<BitmapSource?>(null);
 
         var heroImg = await heroTask;
         if (_detailsLoadSeq != seq) return;
@@ -3219,6 +3299,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             DLogo.Source = logoImg;
             DLogo.Visibility = Visibility.Visible;
             DTitle.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            DLogo.Visibility = Visibility.Collapsed;
+            DTitle.Visibility = Visibility.Visible;
         }
 
         if (castLoads is { Count: > 0 })
@@ -3487,9 +3572,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    static BitmapImage? TryLoadImage(string path, int maxDecodeWidth = 0)
+    static BitmapSource? TryLoadImage(string path, int maxDecodeWidth = 0, bool normalizeDpi = false)
     {
-        try { return LoadImage(path, maxDecodeWidth); }
+        try
+        {
+            var img = LoadImage(path, maxDecodeWidth);
+            return normalizeDpi ? DiscoverDetailsView.NormalizeDpiIfNeeded(img) : img;
+        }
         catch (Exception e) when (e is IOException or NotSupportedException or UnauthorizedAccessException) { return null; }
     }
 
@@ -5965,7 +6054,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 BringToFront();
                 if (Stage.Visibility == Visibility.Visible) Stop();
                 Navigate("home");
-                ShowGlobalToast("Opened Home", 1800);
+                ShowGlobalToast("Opened Library", 1800);
                 break;
             case "nav-movies":
                 BringToFront();
@@ -6029,6 +6118,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 if (Stage.Visibility == Visibility.Visible) { ShowGlobalToast("Close playback first", 2000); break; }
                 var focusedEl = Keyboard.FocusedElement;
+                if (_page == Page.DiscoverDetails)
+                {
+                    BringToFront();
+                    if (!DiscoverDetailsPage.TriggerTrailerFromVoice())
+                        ShowGlobalToast("No trailer found for this title", 2200);
+                    break;
+                }
+                if (_page == Page.Discover)
+                {
+                    var discItem = DiscoverPage.GetFocusedItem();
+                    if (discItem == null) { ShowGlobalToast("Select a movie or show first", 2200); break; }
+                    BringToFront();
+                    _ = WatchDiscoverTrailerAsync(discItem, focusedEl);
+                    break;
+                }
                 var selected = SelectedTrailerEntry();
                 if (selected == null) { ShowGlobalToast("Select a movie or show first", 2200); break; }
                 BringToFront();
@@ -6195,12 +6299,88 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _trailerOverlay.Play(en.Title, key);
     }
 
+    async Task WatchDiscoverTrailerAsync(Lumina.Discover.CatalogItem item, IInputElement? returnFocus)
+    {
+        if (_trailerCts != null || _trailerLoadingActive || _trailerFullscreen) CloseTrailer();
+        var cts = new CancellationTokenSource();
+        _trailerCts = cts;
+        _trailerLoadingActive = true;
+        _trailerFullscreen = false;
+        _trailerEntry = null;
+        _trailerReturnFocus = returnFocus;
+        _trailerReturnPage = _page;
+        _trailerReturnScroll = DiscoverPage.ScrollHost.VerticalOffset;
+        _trailerWasFullscreen = _fs.On;
+
+        SetTrailerLoadingTarget(returnFocus as DependencyObject);
+
+        string? key = null;
+        try
+        {
+            var detail = await Lumina.Discover.CatalogService.LoadDetailAsync(item, cts.Token);
+            key = detail?.TrailerKey;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            return;
+        }
+        catch
+        {
+            // Handled below as no trailer found.
+        }
+        if (cts.IsCancellationRequested || _trailerCts != cts) return;
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            SetTrailerLoadingTarget(null);
+            _trailerLoadingActive = false;
+            _trailerCts = null;
+            ShowGlobalToast($"No trailer found for {item.Title}", 2500);
+            return;
+        }
+        PlayDiscoverTrailer(item.Title, key, returnFocus, _page);
+    }
+
+    void PlayDiscoverTrailer(string title, string youtubeKey, IInputElement? returnFocus = null, Page returnPage = Page.DiscoverDetails)
+    {
+        if (string.IsNullOrWhiteSpace(youtubeKey)) return;
+        if (_trailerOverlay == null)
+        {
+            _trailerOverlay = new TrailerOverlay();
+            _trailerOverlay.CloseRequested += CloseTrailer;
+            _trailerOverlay.PlaybackStarted += PromoteTrailerToFullscreen;
+            _trailerOverlay.LoadFailed += OnTrailerLoadFailed;
+            _trailerOverlay.PlayMovieRequested += OnTrailerPlayMovie;
+            _trailerOverlay.MoreInfoRequested += OnTrailerMoreInfo;
+            TrailerHost.Child = _trailerOverlay;
+        }
+        _trailerEntry = null;
+        _trailerLoadingActive = true;
+        _trailerFullscreen = false;
+        _trailerReturnFocus = returnFocus ?? (DiscoverDetailsPage.FindName("TrailerBtn") as UIElement ?? DiscoverDetailsPage);
+        _trailerReturnPage = returnPage;
+        _trailerReturnScroll = returnPage == Page.Discover
+            ? DiscoverPage.ScrollHost.VerticalOffset
+            : (DiscoverDetailsPage.FindName("Scroller") is ScrollViewer sv ? sv.VerticalOffset : null);
+        _trailerWasFullscreen = _fs.On;
+
+        TrailerHost.Width = 640;
+        TrailerHost.Height = 360;
+        TrailerHost.HorizontalAlignment = HorizontalAlignment.Left;
+        TrailerHost.VerticalAlignment = VerticalAlignment.Top;
+        TrailerHost.Margin = new Thickness(-4000, -4000, 0, 0);
+        TrailerHost.IsHitTestVisible = false;
+        Panel.SetZIndex(TrailerHost, -1);
+        TrailerHost.Visibility = Visibility.Visible;
+        _trailerOverlay.Play(title, youtubeKey);
+    }
+
     void PromoteTrailerToFullscreen()
     {
         if (!_trailerLoadingActive || _trailerFullscreen) return;
         _trailerLoadingActive = false;
         _trailerFullscreen = true;
         SetTrailerLoadingTarget(null);
+        DiscoverDetailsPage.SetTrailerLoading(false);
 
         TrailerHost.Width = double.NaN;
         TrailerHost.Height = double.NaN;
@@ -6245,6 +6425,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _trailerEntry = null;
         _trailerLoadingActive = false;
         SetTrailerLoadingTarget(null);
+        DiscoverDetailsPage.SetTrailerLoading(false);
 
         var wasFullscreen = _trailerFullscreen;
         _trailerFullscreen = false;

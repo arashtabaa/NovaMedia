@@ -364,7 +364,7 @@
         <Setter Property="FontWeight" Value="Bold" />
         <Setter Property="Foreground" Value="{DynamicResource Lumina.Brush.TextMuted}" />
         <Setter Property="Height" Value="46" />
-        <Setter Property="Margin" Value="4,0" />
+        <Setter Property="Margin" Value="2,0" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Template">
@@ -383,7 +383,7 @@
                         </Border>
                         <Border x:Name="Bar" Height="3" VerticalAlignment="Bottom" CornerRadius="1.5,1.5,0,0"
                                 Background="{DynamicResource Lumina.Brush.AccentGradient}" Opacity="0" IsHitTestVisible="False" />
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0">
                             <ContentPresenter x:Name="Glyph" Content="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
                                               VerticalAlignment="Center" />
                             <ContentPresenter VerticalAlignment="Center" />

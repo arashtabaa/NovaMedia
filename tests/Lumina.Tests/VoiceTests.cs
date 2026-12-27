@@ -124,7 +124,9 @@ public class VoiceTests
         Assert.Contains(defaults, c => c.Target == "theme-light" && c.Phrase == "Light Theme");
         Assert.Contains(defaults, c => c.Target == "theme-dark" && c.Phrase == "Dark Theme");
         Assert.Contains(defaults, c => c.Target == "theme-neon" && c.Phrase == "Neon Theme");
-        Assert.Contains(defaults, c => c.Target == "nav-home" && c.Phrase == "Show Home");
+        Assert.Contains(defaults, c => c.Target == "nav-home" && c.Phrase == "Show Library");
+        Assert.Equal("nav-home", VoiceCommands.Match("show library", defaults)?.Target);
+        Assert.Equal("nav-home", VoiceCommands.Match("show home", defaults)?.Target);
         Assert.Contains(defaults, c => c.Target == "nav-movies" && c.Phrase == "Show Movies");
         Assert.Contains(defaults, c => c.Target == "nav-shows" && c.Phrase == "Show TV Shows");
         Assert.Contains(defaults, c => c.Target == "nav-unwatched" && c.Phrase == "Show Unwatched");

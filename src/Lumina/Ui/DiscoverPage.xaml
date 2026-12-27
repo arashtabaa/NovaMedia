@@ -1,0 +1,132 @@
+<UserControl x:Class="Lumina.DiscoverPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:app="clr-namespace:Lumina"
+             Focusable="False">
+    <UserControl.Resources>
+        <Style x:Key="Discover.GridCardItem" TargetType="ListBoxItem" BasedOn="{StaticResource Lumina.Card.Item}">
+            <Setter Property="Margin" Value="0,6,8,20" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False">
+        <StackPanel Margin="36,14,36,48">
+
+            <!-- Filter row (no redundant Discover title; header tab already identifies the page) -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock x:Name="GridTitle" Grid.Column="0" Visibility="Collapsed"
+                           FontFamily="{StaticResource Lumina.Font.Display}" FontSize="22" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Lumina.Brush.Text}" VerticalAlignment="Center" />
+
+                <StackPanel x:Name="FilterBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                            PreviewKeyDown="OnFilterBarKeyDown">
+                    <!-- Kind pills -->
+                    <Border CornerRadius="10" Background="{DynamicResource Lumina.Brush.Surface}"
+                            BorderThickness="1" BorderBrush="{DynamicResource Lumina.Brush.Border}" Padding="3" Margin="0,0,12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="KindAll" Content="All" GroupName="discKind" IsChecked="True" Style="{StaticResource Lumina.Seg.Item}" Click="OnKindChanged" CommandParameter="all" />
+                            <RadioButton x:Name="KindMovies" Content="Movies" GroupName="discKind" Style="{StaticResource Lumina.Seg.Item}" Click="OnKindChanged" CommandParameter="movie" />
+                            <RadioButton x:Name="KindShows" Content="TV shows" GroupName="discKind" Style="{StaticResource Lumina.Seg.Item}" Click="OnKindChanged" CommandParameter="show" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Genre filter (mouse-wheel enabled inside popup, keyboard Enter commits cleanly) -->
+                    <ComboBox x:Name="GenreBox" MinWidth="170" Height="38" MaxDropDownHeight="360"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              SelectionChanged="OnGenreChanged"
+                              DropDownOpened="OnGenreDropDownOpened"
+                              DropDownClosed="OnGenreDropDownClosed"
+                              PreviewKeyDown="OnGenreKeyDown"
+                              PreviewMouseWheel="OnGenreBoxWheel"
+                              AutomationProperties.Name="Filter by genre" />
+
+                    <Button x:Name="ClearFiltersBtn" Content="Clear filters" Margin="12,0,0,0" Padding="14,8"
+                            Visibility="Hidden" IsEnabled="False" Focusable="False"
+                            Style="{StaticResource Lumina.Btn.Secondary}" Click="OnClearFilters" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Non-intrusive fallback banner (shown only when Cinemeta is active) -->
+            <Border x:Name="FallbackBanner" Visibility="Collapsed" Margin="0,0,0,18" Padding="16,12" CornerRadius="12"
+                    Background="{DynamicResource Lumina.Brush.Surface}" BorderThickness="1" BorderBrush="{DynamicResource Lumina.Brush.Border}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:SymbolIcon Grid.Column="0" Symbol="Info20" FontSize="18" Margin="0,0,12,0"
+                                   Foreground="{DynamicResource Lumina.Brush.Accent}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" x:Name="FallbackBannerText" TextWrapping="Wrap" VerticalAlignment="Center"
+                               FontSize="13" Foreground="{DynamicResource Lumina.Brush.Text}" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                        <Button x:Name="RetryTmdbBtn" Content="Retry TMDB" Margin="0,0,8,0" Padding="12,6" Visibility="Collapsed"
+                                Style="{StaticResource Lumina.Btn.Secondary}" Click="OnRetryTmdb" />
+                        <Button Content="Settings" Padding="12,6" Style="{StaticResource Lumina.Btn.Secondary}" Click="OnOpenSettings" />
+                        <Button Width="30" Height="30" Margin="6,0,0,0" Background="Transparent" BorderThickness="0" Padding="0"
+                                Click="OnDismissBanner" Cursor="Hand" AutomationProperties.Name="Dismiss notice">
+                            <ui:SymbolIcon Symbol="Dismiss16" FontSize="14" Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Loading state -->
+            <StackPanel x:Name="LoadingView" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,72,0,72">
+                <ui:ProgressRing IsIndeterminate="True" Width="38" Height="38" HorizontalAlignment="Center" />
+                <TextBlock Text="Loading catalog..." Margin="0,14,0,0" HorizontalAlignment="Center"
+                           Style="{StaticResource Lumina.Text.Muted}" />
+            </StackPanel>
+
+            <!-- Error state -->
+            <StackPanel x:Name="ErrorView" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,68,0,68" MaxWidth="520">
+                <ui:SymbolIcon Symbol="CloudOff24" FontSize="38" HorizontalAlignment="Center" Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                <TextBlock x:Name="ErrorText" TextWrapping="Wrap" TextAlignment="Center" Margin="0,14,0,18"
+                           FontSize="15" Foreground="{DynamicResource Lumina.Brush.Text}" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <Button Content="Retry" Padding="18,8" Margin="0,0,10,0" Style="{StaticResource Lumina.Btn.Primary}" Click="OnRetry" />
+                    <Button Content="Settings" Padding="16,8" Style="{StaticResource Lumina.Btn.Secondary}" Click="OnOpenSettings" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Empty state -->
+            <StackPanel x:Name="EmptyView" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,68,0,68">
+                <ui:SymbolIcon Symbol="Search24" FontSize="36" HorizontalAlignment="Center" Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                <TextBlock x:Name="EmptyText" Text="No titles matched your search." Margin="0,12,0,16"
+                           FontSize="15" Foreground="{DynamicResource Lumina.Brush.TextMuted}" />
+                <Button Content="Clear filters" Padding="16,8" HorizontalAlignment="Center"
+                        Style="{StaticResource Lumina.Btn.Secondary}" Click="OnClearFilters" />
+            </StackPanel>
+
+            <!-- Home shelves container -->
+            <StackPanel x:Name="ShelvesHost" Visibility="Collapsed" />
+
+            <!-- Grid results container (Search / Genre / See All) with top padding so focus ring never clips -->
+            <StackPanel x:Name="GridHost" Visibility="Collapsed">
+                <ListBox x:Name="ResultsList" Background="Transparent" BorderThickness="0"
+                         Padding="4,10,4,10" Margin="-4,0,-4,0" ClipToBounds="False"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                         ItemContainerStyle="{StaticResource Discover.GridCardItem}"
+                         ItemTemplate="{StaticResource Lumina.DiscoverPosterCard}"
+                         PreviewMouseLeftButtonUp="OnGridClick"
+                         PreviewKeyDown="OnGridKeyDown">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <app:JustifiedWrapPanel Margin="0" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                </ListBox>
+
+                <Button x:Name="LoadMoreBtn" Content="Load more" HorizontalAlignment="Center" Margin="0,18,0,0" Padding="24,10"
+                        Visibility="Collapsed" Style="{StaticResource Lumina.Btn.Secondary}" Click="OnLoadMore" />
+            </StackPanel>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

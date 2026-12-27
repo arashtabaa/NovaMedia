@@ -274,18 +274,63 @@ public static class Tmdb
     /// <summary>The cheapest request that needs a valid key: the Welcome tour's Test button. Throws like any other request.</summary>
     public static async Task PingAsync() { using var _ = await GetJson("configuration", ""); }
 
-    static async Task<JsonDocument> GetJson(string path, string query, string? lang = null)
+    public static string BuildImageUrl(string? path, string size) =>
+        string.IsNullOrWhiteSpace(path) ? "" : ImgBase + size + (path.StartsWith('/') ? path : "/" + path);
+
+    internal const long MaxCatalogJsonBytes = 5L * 1024 * 1024;
+    internal const long MaxDetailJsonBytes = 10L * 1024 * 1024;
+    static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(10);
+
+    public static TimeSpan ClampRetryAfter(RetryConditionHeaderValue? header)
+    {
+        TimeSpan delay = TimeSpan.FromSeconds(2);
+        if (header?.Delta is { } d) delay = d;
+        else if (header?.Date is { } dt) delay = dt - DateTimeOffset.UtcNow;
+        if (delay < TimeSpan.Zero) return TimeSpan.Zero;
+        return delay > MaxRetryAfter ? MaxRetryAfter : delay;
+    }
+
+    public static async Task<JsonDocument> ReadBoundedJsonAsync(HttpContent content, long maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is { } len && len > maxBytes)
+            throw new InvalidDataException($"JSON response exceeds limit of {maxBytes} bytes.");
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buf = new byte[16384];
+        long total = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"JSON response exceeds limit of {maxBytes} bytes.");
+            ms.Write(buf, 0, read);
+        }
+        ms.Position = 0;
+        return await JsonDocument.ParseAsync(ms, cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    static async Task<JsonDocument> GetJson(string path, string query, string? lang = null, CancellationToken ct = default)
     {
         var key = Config.TmdbKey ?? throw new InvalidOperationException("no TMDB key");
         var bearer = key.Length > 40; // v4 tokens are long JWTs, v3 keys are 32 chars
-        var tail = path + "?language=" + (lang ?? MetadataLanguage.Current) + "&" + query + (bearer ? "" : "&api_key=" + key);
+        var sep = string.IsNullOrEmpty(query) ? "" : "&" + query;
+        var tail = path + "?language=" + (lang ?? MetadataLanguage.Current) + sep + (bearer ? "" : "&api_key=" + key);
         for (int attempt = 0, switched = 0; ; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
             using var req = new HttpRequestMessage(HttpMethod.Get, Api + tail);
             if (bearer) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             HttpResponseMessage res;
-            using var cts = new CancellationTokenSource(int.TryParse(Environment.GetEnvironmentVariable("LUMINA_TMDB_TIMEOUT_MS"), out var ms) ? ms : 30000);
-            try { res = await Http.SendAsync(req, cts.Token); }
+            var timeoutMs = int.TryParse(Environment.GetEnvironmentVariable("LUMINA_TMDB_TIMEOUT_MS"), out var ms) ? ms : 30000;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeoutMs);
+            try { res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw; // caller cancelled (e.g. typing in search): never switch hosts or trigger fallback
+            }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException && Environment.GetEnvironmentVariable("LUMINA_TMDB_API") == null && switched < Hosts.Length - 1)
             {
                 _host = (_host + 1) % Hosts.Length; switched++; attempt--; continue;   // could not connect, or no answer in time: use the other host from now on
@@ -293,11 +338,14 @@ public static class Tmdb
             using var _ = res;
             if (res.StatusCode == HttpStatusCode.TooManyRequests && attempt == 0)
             {
-                await Task.Delay(res.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2));
+                await Task.Delay(ClampRetryAfter(res.Headers.RetryAfter), ct);
                 continue;
             }
             res.EnsureSuccessStatusCode(); // message holds the status only, never the url or key
-            return await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync());
+            long limit = path.StartsWith("tv/", StringComparison.Ordinal) || path.StartsWith("movie/", StringComparison.Ordinal)
+                ? MaxDetailJsonBytes
+                : MaxCatalogJsonBytes;
+            return await ReadBoundedJsonAsync(res.Content, limit, timeoutCts.Token);
         }
     }
 
@@ -320,6 +368,172 @@ public static class Tmdb
             l.Add(new Candidate(meta, date));
         }
         return l;
+    }
+
+    /// <summary>Catalog list result with pagination metadata from TMDB.</summary>
+    public record CatalogListResult(IReadOnlyList<Meta> Items, int Page, int TotalPages);
+
+    /// <summary>Catalog genre item from TMDB.</summary>
+    public record GenreItem(long Id, string Name);
+
+    /// <summary>Season summary item from TMDB tv/{id}.</summary>
+    public record SeasonSummary(int SeasonNumber, string Name, int EpisodeCount, string? AirDate, string? PosterPath);
+
+    /// <summary>Full catalog detail result from TMDB including season list (without mutating the local library DB).</summary>
+    public record CatalogDetailResult(Meta Meta, Detail Detail, IReadOnlyList<SeasonSummary> Seasons);
+
+    public static CatalogListResult ParseCatalogList(JsonElement root, string? forcedKind = null)
+    {
+        var items = new List<Meta>();
+        int page = root.TryGetProperty("page", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pi) ? pi : 1;
+        int totalPages = root.TryGetProperty("total_pages", out var tp) && tp.ValueKind == JsonValueKind.Number && tp.TryGetInt32(out var tpi) ? tpi : page;
+        if (!root.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            return new CatalogListResult(items, page, totalPages);
+
+        foreach (var r in results.EnumerateArray())
+        {
+            if (r.ValueKind != JsonValueKind.Object) continue;
+            var mediaType = forcedKind ?? Str(r, "media_type");
+            if (mediaType is not ("movie" or "tv" or "show")) continue;
+            bool tv = mediaType is "tv" or "show";
+            if (!r.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number || !idEl.TryGetInt64(out var id) || id <= 0) continue;
+            var title = Str(r, tv ? "name" : "title");
+            if (title == null) continue;
+            var date = Str(r, tv ? "first_air_date" : "release_date");
+            var year = date is { Length: >= 4 } && int.TryParse(date[..4], out var y) ? (int?)y : null;
+            var rating = r.TryGetProperty("vote_average", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+            items.Add(new Meta(tv ? "show" : "movie", id, title, Str(r, "overview"), Str(r, "poster_path"), Str(r, "backdrop_path"), rating, year));
+        }
+        return new CatalogListResult(items, page, totalPages);
+    }
+
+    public static List<GenreItem> ParseGenres(JsonElement root)
+    {
+        var list = new List<GenreItem>();
+        if (!root.TryGetProperty("genres", out var gs) || gs.ValueKind != JsonValueKind.Array) return list;
+        foreach (var g in gs.EnumerateArray())
+        {
+            if (g.ValueKind != JsonValueKind.Object) continue;
+            if (Id(g) is { } id && Str(g, "name") is { } name) list.Add(new GenreItem(id, name));
+        }
+        return list;
+    }
+
+    public static List<SeasonSummary> ParseSeasonSummaries(JsonElement root)
+    {
+        var list = new List<SeasonSummary>();
+        if (!root.TryGetProperty("seasons", out var ss) || ss.ValueKind != JsonValueKind.Array) return list;
+        foreach (var s in ss.EnumerateArray())
+        {
+            if (s.ValueKind != JsonValueKind.Object) continue;
+            if (!s.TryGetProperty("season_number", out var snEl) || snEl.ValueKind != JsonValueKind.Number || !snEl.TryGetInt32(out var sn)) continue;
+            int count = s.TryGetProperty("episode_count", out var ecEl) && ecEl.ValueKind == JsonValueKind.Number && ecEl.TryGetInt32(out var ec) ? ec : 0;
+            if (sn == 0 && count == 0) continue;
+            list.Add(new SeasonSummary(sn, Str(s, "name") ?? (sn == 0 ? "Specials" : $"Season {sn}"), count, Str(s, "air_date"), Str(s, "poster_path")));
+        }
+        return list.OrderBy(s => s.SeasonNumber == 0 ? int.MaxValue : s.SeasonNumber).ToList();
+    }
+
+    public static async Task<CatalogListResult> GetTrendingAsync(string kind, int page = 1, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        using var doc = await GetJson($"trending/{(tv ? "tv" : "movie")}/week", $"page={Math.Max(1, page)}", ct: ct);
+        return ParseCatalogList(doc.RootElement, tv ? "tv" : "movie");
+    }
+
+    public static async Task<CatalogListResult> GetPopularAsync(string kind, int page = 1, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        using var doc = await GetJson($"{(tv ? "tv" : "movie")}/popular", $"page={Math.Max(1, page)}", ct: ct);
+        return ParseCatalogList(doc.RootElement, tv ? "tv" : "movie");
+    }
+
+    public static async Task<CatalogListResult> GetTopRatedAsync(string kind, int page = 1, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        using var doc = await GetJson($"{(tv ? "tv" : "movie")}/top_rated", $"page={Math.Max(1, page)}", ct: ct);
+        return ParseCatalogList(doc.RootElement, tv ? "tv" : "movie");
+    }
+
+    public static async Task<List<GenreItem>> GetGenresAsync(string kind, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        using var doc = await GetJson($"genre/{(tv ? "tv" : "movie")}/list", "", ct: ct);
+        return ParseGenres(doc.RootElement);
+    }
+
+    public static async Task<CatalogListResult> DiscoverByGenreAsync(string kind, long genreId, int page = 1, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        using var doc = await GetJson($"discover/{(tv ? "tv" : "movie")}", $"with_genres={genreId}&sort_by=popularity.desc&page={Math.Max(1, page)}", ct: ct);
+        return ParseCatalogList(doc.RootElement, tv ? "tv" : "movie");
+    }
+
+    public static async Task<CatalogListResult> SearchCatalogAsync(string query, string? kind = null, int page = 1, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return new CatalogListResult(Array.Empty<Meta>(), 1, 1);
+        var path = kind switch { "movie" => "search/movie", "show" => "search/tv", _ => "search/multi" };
+        var forced = kind switch { "movie" => "movie", "show" => "tv", _ => null };
+        using var doc = await GetJson(path, $"query={Uri.EscapeDataString(query.Trim())}&include_adult=false&page={Math.Max(1, page)}", ct: ct);
+        return ParseCatalogList(doc.RootElement, forced);
+    }
+
+    public static async Task<CatalogDetailResult> FetchCatalogDetailAsync(string kind, long tmdbId, CancellationToken ct = default)
+    {
+        var tv = kind == "show";
+        var lang = MetadataLanguage.Current;
+        var path = $"{(tv ? "tv" : "movie")}/{tmdbId}";
+        var append = "append_to_response=" + (tv ? "credits,images,content_ratings,external_ids,videos" : "credits,images,release_dates,videos") + "&include_image_language=" + MetadataLanguage.ImageLanguages(lang);
+        using var doc = await GetJson(path, append, lang, ct);
+        var root = doc.RootElement;
+        var detail = ParseDetail(root, tv, lang);
+        var seasons = tv ? ParseSeasonSummaries(root) : new List<SeasonSummary>();
+
+        var titleNeedsEnglish = !MetadataLanguage.IsEnglish(lang) && !string.IsNullOrWhiteSpace(detail.Text?.Title) &&
+            string.Equals(detail.Text.Title, detail.Text.OriginalTitle, StringComparison.Ordinal) &&
+            !string.Equals(detail.Text.OriginalLanguage, MetadataLanguage.Short(lang), StringComparison.OrdinalIgnoreCase);
+        if (!MetadataLanguage.IsEnglish(lang) && (string.IsNullOrWhiteSpace(detail.Text?.Overview) || titleNeedsEnglish || string.IsNullOrWhiteSpace(detail.TrailerKey)))
+        {
+            try
+            {
+                using var en = await GetJson(path, "append_to_response=videos", MetadataLanguage.Default, ct);
+                detail = FillGaps(detail, ParseDetail(en.RootElement, tv), lang);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException) { }
+        }
+
+        var date = Str(root, tv ? "first_air_date" : "release_date");
+        var year = date is { Length: >= 4 } && int.TryParse(date[..4], out var y) ? (int?)y : null;
+        var rating = root.TryGetProperty("vote_average", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+        var meta = new Meta(
+            tv ? "show" : "movie", tmdbId,
+            detail.Text?.Title ?? Str(root, tv ? "name" : "title") ?? "",
+            detail.Text?.Overview ?? Str(root, "overview"),
+            detail.Text?.Poster ?? Str(root, "poster_path"),
+            detail.Text?.Backdrop ?? Str(root, "backdrop_path"),
+            rating, year);
+        return new CatalogDetailResult(meta, detail, seasons);
+    }
+
+    public static async Task<List<Ep>> FetchSeasonEpisodesAsync(long tmdbId, int season, CancellationToken ct = default)
+    {
+        var lang = MetadataLanguage.Current;
+        var path = $"tv/{tmdbId}/season/{season}";
+        using var doc = await GetJson(path, "", lang, ct);
+        var eps = ParseSeason(doc.RootElement);
+        var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        if (!MetadataLanguage.IsEnglish(lang) && eps.Any(e => (string.IsNullOrWhiteSpace(e.Name) || string.IsNullOrWhiteSpace(e.Overview)) && (e.AirDate == null || string.CompareOrdinal(e.AirDate, today) <= 0)))
+        {
+            try
+            {
+                using var en = await GetJson(path, "", MetadataLanguage.Default, ct);
+                eps = MergeEpisodes(eps, ParseSeason(en.RootElement));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException) { }
+        }
+        return eps;
     }
 
     /// <summary>Every match TMDB offers for a typed search, for the "Edit metadata" window.</summary>
