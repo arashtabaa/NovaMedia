@@ -4882,20 +4882,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var result = SnapshotCapture.Capture(
                 args => m.Command(args), (name, value) => m.Set(name, value), settings, source, takenAt);
+            string message = result.Message;
             if (result.Ok && result.ImagePath is { } image)
             {
                 var size = SnapshotImageInfo.SizeOf(image);
-                try
+                bool recorded = false;
+                for (int attempt = 0; attempt < 2 && !recorded; attempt++)
                 {
-                    Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
-                        source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
-                        new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                    try
+                    {
+                        Db.AddSnapshot(image, source.SourcePath, source.Title, source.Kind, source.Year,
+                            source.Season, source.Episode, source.PositionSec, source.DurationSec, source.Dialogue,
+                            new DateTimeOffset(takenAt).ToUnixTimeSeconds(), size?.Width, size?.Height);
+                        recorded = true;
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException ex)
+                    {
+                        Lumina.Diagnostics.Log.Error("Snapshot moment could not be recorded", ex);
+                        Thread.Sleep(150);
+                    }
                 }
-                catch (Microsoft.Data.Sqlite.SqliteException) { /* the picture is saved; the gallery import will adopt it */ }
+                // Never silent: a picture without its moment has no Play from here, and the user should know.
+                if (!recorded) message += " The scene could not be recorded, so Play from here will not work for this one.";
             }
             Dispatcher.BeginInvoke(() =>
             {
-                try { m.ShowText(result.Message, result.Ok ? 2600 : 4200); }
+                try { m.ShowText(message, result.Ok ? 2600 : 4200); }
                 catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
             });
         });
@@ -7422,8 +7434,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void OnDragStrip(object sender, MouseButtonEventArgs e)
     {
-        if (e.ClickCount == 2 && ResizeMode != ResizeMode.NoResize) WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        else if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        if (_fs.On) return;   // a fullscreen window does not drag
+        if (!DragZone.IsEmptyArea(e.OriginalSource as DependencyObject)) return;   // nav pills and buttons keep their clicks
+        if (e.ClickCount == 2 && ResizeMode != ResizeMode.NoResize)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+        if (e.ButtonState != MouseButtonState.Pressed) return;
+        if (WindowState == WindowState.Maximized)
+        {
+            // DragMove does nothing on a maximized window, which reads as "the window cannot be moved".
+            // Restore it under the cursor first, keeping the cursor at the same fraction of the width.
+            var cursor = PointToScreen(e.GetPosition(this));
+            double fraction = ActualWidth > 0 ? e.GetPosition(this).X / ActualWidth : 0.5;
+            WindowState = WindowState.Normal;
+            Left = cursor.X - RestoreBounds.Width * fraction;
+            Top = cursor.Y - 12;
+        }
+        try { DragMove(); }
+        catch (InvalidOperationException) { /* the button was released before the drag began */ }
     }
 
     /// <summary>The empty part of a page's header drags the window like the strip above it.</summary>
@@ -7469,10 +7499,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void Stop()
     {
         _queue.Clear(); // the user left the player: the queue was for this viewing
+        // Cover the airspace gap: the mpv hwnd dies in StopPlayback and the page paints after,
+        // which used to flash white for a frame. The cover is the app background, so Back stays dark.
+        TransitionCover.Visibility = Visibility.Visible;
         StopPlayback();
         Refresh();
         // Back to the page playback started from, with fresh progress and watched marks.
         if (_detailsKey != null) ShowDetails(_detailsKey);
         else ShowPage(_pageBeforePlay, animate: false);
+        Dispatcher.BeginInvoke(() => TransitionCover.Visibility = Visibility.Collapsed,
+            System.Windows.Threading.DispatcherPriority.Render);
     }
 }

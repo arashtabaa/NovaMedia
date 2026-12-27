@@ -191,7 +191,7 @@ public class SnapshotCaptureTests : IDisposable
     }
 
     [Fact]
-    public void PlainScreenshotFallbackFindsTheFileMpvWrote()
+    public void PlainScreenshotFallbackFindsAndRenamesTheFileMpvWrote()
     {
         var result = SnapshotCapture.Capture(
             args =>
@@ -202,7 +202,10 @@ public class SnapshotCaptureTests : IDisposable
             (_, _) => { },
             Settings(_dir), Source(), new DateTime(2026, 12, 27));
         Assert.True(result.Ok);
-        Assert.Equal("mpv-shot0009.jpg", Path.GetFileName(result.ImagePath));
+        // Renamed to the moment name, so it never looks like an anonymous mpv-shot import;
+        // the caller records title, scene time and dialogue against this path.
+        Assert.Equal("Dune Part Two (2024) - 01-24-10.jpg", Path.GetFileName(result.ImagePath));
+        Assert.False(File.Exists(Path.Combine(_dir, "mpv-shot0009.jpg")));
     }
 
     [Fact]

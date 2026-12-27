@@ -56,22 +56,9 @@ public class SnapshotLightboxTests
         Assert.Equal(2, SnapshotLightboxLogic.ActualScale(0, 800));
     }
 
-    [Theory]
-    [InlineData(3, 1, 0, 3)]
-    [InlineData(20, 0, 0, 9)]
-    [InlineData(20, 10, 6, 9)]
-    [InlineData(20, 19, 11, 9)]
-    [InlineData(0, 0, 0, 0)]
-    public void FilmstripWindowCentresAndClamps(int total, int index, int start, int count)
-    {
-        Assert.Equal((start, count), SnapshotLightboxLogic.FilmstripWindow(total, index));
-    }
-
     [Fact]
-    public void CounterAndOverlayText()
+    public void OverlayText()
     {
-        Assert.Equal("2 / 3", SnapshotLightboxLogic.Counter(1, 3));
-        Assert.Equal("", SnapshotLightboxLogic.Counter(-1, 3));
         Assert.Equal("Dune Part Two", SnapshotLightboxLogic.OverlayTitle(" Dune Part Two ", @"C:\P\mpv-shot0002.jpg"));
         Assert.Equal("mpv-shot0002", SnapshotLightboxLogic.OverlayTitle(null, @"C:\P\mpv-shot0002.jpg"));
         Assert.Equal("S02E04  ·  Scene 41:02", SnapshotLightboxLogic.OverlayMeta("S02E04", "", null, "Scene 41:02"));

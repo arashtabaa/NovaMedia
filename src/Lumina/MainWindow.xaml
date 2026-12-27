@@ -992,6 +992,10 @@
 
         <!-- mpv child HWND lives here while playing. It covers the top bar and the pages, and sits below the title bar so the caption buttons stay clickable. -->
         <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="Black" Visibility="Collapsed" Panel.ZIndex="2" />
+        <!-- Dark cover for the player-to-page transition: destroying the mpv hwnd before the page
+             paints otherwise flashes white for a frame. Shown in Stop, hidden after the next render. -->
+        <Border x:Name="TransitionCover" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}"
+                Visibility="Collapsed" Panel.ZIndex="7" IsHitTestVisible="False" />
         <!-- For screen readers: the controller's twin (see PlayerMirror). Invisible, never hit by the mouse, only present while a video plays. -->
         <Border x:Name="MirrorHost" Grid.Row="1" Grid.RowSpan="3" Panel.ZIndex="3" Opacity="0" IsHitTestVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Visibility="Collapsed" />
         <!-- Fullscreen online trailer theatre; lazily initialized only when a trailer is opened. -->
