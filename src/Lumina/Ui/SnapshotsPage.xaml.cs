@@ -335,16 +335,25 @@ public partial class SnapshotsPage : UserControl
         grid.Children.Add(overlay);
 
 
-        // The app's own primary pill in the user's accent, exactly like Play elsewhere,
-        // never a foreign black square over the photo.
-        var playIcon = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20 };
-        playIcon.SetResourceReference(Wpf.Ui.Controls.SymbolIcon.ForegroundProperty, "Lumina.Brush.OnAccent");
+        // The Resume / Continue watching tile language (Lumina.HeroCard): circular translucent
+        // play glyph, accent-gradient ring, gentle art scale. Shared style, not a new invention.
+        var ring = new Border
+        {
+            CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2),
+            BorderBrush = Brushes.Transparent, IsHitTestVisible = false,
+        };
+        grid.Children.Add(ring);
+        var playIcon = new Wpf.Ui.Controls.SymbolIcon
+        {
+            Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 22,
+            Foreground = Brushes.White, Margin = new Thickness(3, 0, 0, 0),
+        };
         var play = new Button
         {
-            Width = 46, Height = 46, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
+            Width = 52, Height = 52, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Cursor = Cursors.Hand, Focusable = true,
-            Style = TryStyle("Lumina.Btn.Primary"),
+            Style = TryStyle("Lumina.Btn.PlayGlyph"),
             Content = playIcon,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = new ScaleTransform(0.85, 0.85),
@@ -410,6 +419,8 @@ public partial class SnapshotsPage : UserControl
                 subBlock.Visibility = subBlock.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
             if (dialogue != null) dialogue.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (on) ring.SetResourceReference(Border.BorderBrushProperty, "Lumina.Brush.AccentGradient");
+            else { ring.ClearValue(Border.BorderBrushProperty); ring.BorderBrush = Brushes.Transparent; }
             gradientTop.Color = on ? Color.FromArgb(0x59, 0, 0, 0) : Colors.Transparent;
             gradientBottom.Color = Color.FromArgb(on ? (byte)0xE6 : (byte)0xB8, 0, 0, 0);
             // One gentle ease for photo, play and star; instant when Windows animation is off.
@@ -417,9 +428,10 @@ public partial class SnapshotsPage : UserControl
             void Fade(FrameworkElement el, double to)
             {
                 if (!animate) { el.BeginAnimation(UIElement.OpacityProperty, null); el.Opacity = to; return; }
-                el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to,
-                    new Duration(TimeSpan.FromMilliseconds(180)))
-                    { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+                var fade = new DoubleAnimationUsingKeyFrames();
+                fade.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(250)),
+                    new KeySpline(0.16, 1, 0.3, 1)));
+                el.BeginAnimation(UIElement.OpacityProperty, fade);
             }
             void Scale(ScaleTransform t, double to)
             {
@@ -430,16 +442,21 @@ public partial class SnapshotsPage : UserControl
                     t.ScaleX = t.ScaleY = to;
                     return;
                 }
-                var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
-                var dur = new Duration(TimeSpan.FromMilliseconds(180));
-                t.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
-                t.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, dur) { EasingFunction = ease });
+                DoubleAnimationUsingKeyFrames Anim()
+                {
+                    var a = new DoubleAnimationUsingKeyFrames();
+                    a.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(600)),
+                        new KeySpline(0.16, 1, 0.3, 1)));
+                    return a;
+                }
+                t.BeginAnimation(ScaleTransform.ScaleXProperty, Anim());
+                t.BeginAnimation(ScaleTransform.ScaleYProperty, Anim());
             }
             Fade(play, on ? 1 : 0);
             Fade(star, on ? 1 : 0);
             Scale((ScaleTransform)play.RenderTransform, on ? 1 : 0.85);
             Scale((ScaleTransform)star.RenderTransform, on ? 1 : 0.85);
-            Scale(imageScale, on ? 1.03 : 1);
+            Scale(imageScale, on ? 1.04 : 1);
         }
         tile.Resources["ResetHover"] = (Action)(() => Reveal(false));
         bool KeyboardMode() => Window.GetWindow(tile) is { } w && FocusMode.GetKeyboard(w);
