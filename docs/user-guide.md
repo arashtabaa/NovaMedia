@@ -52,7 +52,7 @@ The bar has three parts:
 
 **Snapshots.** Press `s` or the camera button and the moment is saved with a meaningful name (title, episode, date and scene time) in a folder per title and recorded with its dialogue line. The **Snapshots** section in the top bar shows every moment in cinematic rows; search by title or dialogue, star favorites, group by title, and open a moment to see it large with its title, scene time and dialogue in one row under the photo, mouse-wheel zoom toward the cursor (drag to pan, double-click for fit or 100 percent), **Play from here** to jump back to the exact scene, and copy, folder, favorite and delete in the overflow menu. Right-clicking the camera button offers the gallery. Pictures already in the snapshot folder are imported too, though their scene is unknown. Format, quality and naming live in **Settings, Snapshots**, with the size and quality trade-off of PNG, JPEG and WebP explained there.
 
-Recent snapshots also appear as a row on Home (hide or move it in Customise Home); clicking one opens it large in the gallery.
+Recent snapshots also appear as a row on Home (hide or move it in Customise Home); clicking one opens it large in the gallery. Movies, TV shows, Snapshots and Unwatched follow their Customise Home order in the top bar too, so moving the Snapshots row moves its section there; hiding the row does not hide the section.
 
 **Dual subtitles.** Turn on **Settings, Subtitles, Dual subtitles**, then pick a second track in the player's subtitle menu: Persian at the bottom and English above it, or the other way round with **Swap main and second**. The second track is remembered per video and has its own position and size in Settings. Dialogue search and snapshots keep using the main track.
 

@@ -106,7 +106,7 @@ public static class Catalog
         Text("interface.homeGenreSize", "interface", "Home", "Genres & collections tile size (%)", "100",
             "Percentage scale for Genres and Collections tiles on Home (50 to 200, default 100).", "100"),
         Text("interface.homeRows", "interface", "Home", "Home rows (advanced)", "",
-            "What Customise Home saves. Row names joined with +, top to bottom; a minus hides one.", "recent+favourites+-unwatched"),
+            "What Customise Home saves. Row names joined with +, top to bottom; a minus hides one. Movies, TV shows, Snapshots and Unwatched follow this order in the top bar too.", "recent+favourites+-unwatched"),
         Toggle("interface.translucency", "interface", "Look", "Frosted glass", true,
             "Lets the desktop show through the top bar and the status strip, blurred, as in Windows 11. It is switched off by itself while a video plays. If anything stutters, turn it off here."),
         Choice("interface.librarySort", "interface", "Library", "Sort titles by", "title",

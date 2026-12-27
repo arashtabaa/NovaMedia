@@ -366,8 +366,36 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void OnMenuClose(object sender, RoutedEventArgs e) => Close();
 
-    /// <summary>The top bar sections, left to right. One list, so a new section is added in exactly one place.</summary>
-    RadioButton[] NavPills => new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, NavSnapshots };
+    /// <summary>
+    /// The top bar sections in their current left-to-right order, which follows Customise Home
+    /// (see <see cref="HomeLayout.NavOrder"/>). Read from the row itself, so keyboard traversal,
+    /// the hover preview and the icon-only fit all agree with what is on screen.
+    /// </summary>
+    RadioButton[] NavPills => NavRow.Children.OfType<RadioButton>().ToArray();
+
+    /// <summary>
+    /// Puts the header pills in the order the saved Home layout gives them, live, so moving a row in
+    /// Customise Home moves its section in the header at once. The checked pill and keyboard focus
+    /// survive the move; hiding a Home row never removes its pill.
+    /// </summary>
+    void ArrangeNav()
+    {
+        var pills = new Dictionary<string, RadioButton>
+        {
+            ["home"] = NavHome, ["discover"] = NavDiscover, ["movies"] = NavMovies, ["shows"] = NavShows,
+            ["resume"] = NavResume, ["unwatched"] = NavUnwatched, ["playlists"] = NavPlaylists, ["snapshots"] = NavSnapshots,
+        };
+        var desired = HomeLayout.NavOrder(AppSettings.Get("interface.homeRows")).Select(id => pills[id]).ToList();
+        if (NavPills.SequenceEqual(desired)) return;
+
+        var focused = NavPills.FirstOrDefault(r => r.IsKeyboardFocused);
+        var checkedPill = NavPills.FirstOrDefault(r => r.IsChecked == true);
+        NavRow.Children.Clear();
+        foreach (var pill in desired) NavRow.Children.Add(pill);
+        if (checkedPill != null) checkedPill.IsChecked = true;
+        focused?.Focus();
+        UpdateNavPreview();
+    }
 
     readonly Dictionary<RadioButton, string> _navLabels = new();
 
@@ -903,7 +931,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Billboard.InfoRequested += en => { SaveHomePosition(); _homeReturnControl = Billboard.SecondaryButton; ShowDetails(en.Key); };
         SizeChanged += (_, _) => FitTopBar();
         Loaded += (_, _) => ApplyTranslucency();
-        Loaded += (_, _) => FitTopBar();
+        Loaded += (_, _) => { ArrangeNav(); FitTopBar(); };
         _mouse = new MouseForwarder(Stage, () => _mpv, () => _fs.On);
         Db.Init();
         // Test seam: lets the end-to-end tour start with a library folder without driving the folder picker.
@@ -3140,6 +3168,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>Puts Home's rows in the order the user chose and leaves out the hidden ones (Customise Home, issue #15).</summary>
     void ArrangeHome()
     {
+        ArrangeNav();   // the header sections follow the same order, live
         var shelves = new Dictionary<string, FrameworkElement>
         {
             ["favourites"] = ShelfFavourites, ["collections"] = ShelfCollections, ["recent"] = ShelfRecent, ["filmgenres"] = ShelfFilmGenres,
@@ -5999,7 +6028,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 _settings?.Refresh("interface.homeRows");
                 RefreshHome();
             },
-            note: "Rows with nothing in them stay out of the way on their own, for example Favourites before you star a title.");
+            note: "Rows with nothing in them stay out of the way on their own, for example Favourites before you star a title. Movies, TV shows, Snapshots and Unwatched also follow this order in the top bar; hiding a row here does not hide its section there.");
     }
 
     /// <summary>
