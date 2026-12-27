@@ -3948,6 +3948,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             case "clear-history":
                 if (!ConfirmDialog.Ask(this, "Clear watch history?", "Every title goes back to unwatched and resume positions are forgotten. Your files stay.", "Clear")) break;
                 Db.ClearWatch();
+                Db.KvDelete(Lumina.Subtitles.DialogueSearchHistory.KvKey);
                 Refresh();
                 _settings?.Say("Watch history cleared");
                 break;
