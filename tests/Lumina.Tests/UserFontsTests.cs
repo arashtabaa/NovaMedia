@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Windows.Markup;
 using System.IO;
 using Lumina.Subtitles;
 using Xunit;
@@ -31,15 +31,15 @@ public class UserFontsLogicTests
     [Fact]
     public void TheEnglishFamilyNameWins()
     {
-        var names = new Dictionary<CultureInfo, string>
+        var names = new Dictionary<XmlLanguage, string>
         {
-            [CultureInfo.GetCultureInfo("fa-IR")] = "وزیرمتن",
-            [CultureInfo.GetCultureInfo("en-US")] = "Vazirmatn",
+            [XmlLanguage.GetLanguage("fa-IR")] = "وزیرمتن",
+            [XmlLanguage.GetLanguage("en-US")] = "Vazirmatn",
         };
         Assert.Equal("Vazirmatn", UserFonts.PickFamilyName(names));
         Assert.Equal("وزیرمتن", UserFonts.PickFamilyName(
-            new Dictionary<CultureInfo, string> { [CultureInfo.GetCultureInfo("fa-IR")] = "وزیرمتن" }));
-        Assert.Null(UserFonts.PickFamilyName(new Dictionary<CultureInfo, string>()));
+            new Dictionary<XmlLanguage, string> { [XmlLanguage.GetLanguage("fa-IR")] = "وزیرمتن" }));
+        Assert.Null(UserFonts.PickFamilyName(new Dictionary<XmlLanguage, string>()));
     }
 
     [Fact]

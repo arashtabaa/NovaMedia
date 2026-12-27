@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.IO;
+using System.Windows.Markup;
 using System.Windows.Media;
 
 namespace Lumina.Subtitles;
@@ -40,12 +40,12 @@ public static class UserFonts
     }
 
     /// <summary>The family name to show and save: the English name when the font carries one, else its first.</summary>
-    public static string? PickFamilyName(IEnumerable<KeyValuePair<CultureInfo, string>> familyNames)
+    public static string? PickFamilyName(IEnumerable<KeyValuePair<XmlLanguage, string>> familyNames)
     {
         var names = familyNames.Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).ToList();
         if (names.Count == 0) return null;
         var english = names.FirstOrDefault(kv =>
-            kv.Key.Name.StartsWith("en", StringComparison.OrdinalIgnoreCase));
+            kv.Key.IetfLanguageTag.StartsWith("en", StringComparison.OrdinalIgnoreCase));
         return (english.Value ?? names[0].Value).Trim();
     }
 
