@@ -137,7 +137,9 @@ public class KeyboardNavTests : IDisposable
         return d!;
     });
 
-    static void RunSta(Action body)
+    // Shared: WPF allows one Application per process, owned by the thread that created it,
+    // so every STA test must run on this dispatcher or later ones fail cross-thread.
+    internal static void RunSta(Action body)
     {
         Exception? err = null;
         StaDispatcher.Value.Invoke(() =>
