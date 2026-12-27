@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace Lumina.Snapshots;
 
 /// <summary>
