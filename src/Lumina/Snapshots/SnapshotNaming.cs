@@ -94,6 +94,9 @@ public static class SnapshotNaming
         // A long title or dialogue must not push the scene time off the end: keep the last
         // separator segment (the time or date) whole and shorten what came before it.
         int cut = clean.LastIndexOf(" - ", StringComparison.Ordinal);
+        // Date plus time is two segments; keep both when they fit the suffix budget.
+        int earlier = cut > 0 ? clean.LastIndexOf(" - ", cut - 1, StringComparison.Ordinal) : -1;
+        if (earlier > 0 && clean.Length - earlier <= 42) cut = earlier;
         if (cut > 0 && clean.Length - cut <= 42)
         {
             var suffix = clean[cut..];

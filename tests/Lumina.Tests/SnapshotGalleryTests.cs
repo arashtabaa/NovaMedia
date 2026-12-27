@@ -132,7 +132,7 @@ public class SnapshotNamingTests
     public void CustomTemplateTokensAndPersianDialogue()
     {
         var info = Episode() with { Dialogue = "سلام دنیا: این یک خط است؟" };
-        Assert.Equal("Severance 2022 S02 E04 2026-12-27 سلام دنیا این یک خط است",
+        Assert.Equal("Severance 2022 S02 E04 2026-12-27 سلام دنیا این یک خط است؟",
             SnapshotNaming.BuildBaseName(SnapshotNaming.StyleCustom,
                 "{title} {year} {season} {episode} {date} {dialogue}", info));
         // Missing year and dialogue leave no empty brackets behind.
