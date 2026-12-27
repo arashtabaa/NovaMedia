@@ -371,6 +371,17 @@ public class SnapshotGalleryLogicTests
     }
 
     [Fact]
+    public void GroupingDefaultsToByTitleAndRemembersAllMoments()
+    {
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(null));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(""));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault("by-title"));
+        Assert.Equal("all", SnapshotGalleryLogic.GroupingDefault("all"));
+        Assert.Equal("Harry Potter  ·  1 moment", SnapshotGalleryLogic.GroupHeading("Harry Potter", 1));
+        Assert.Equal("Imported snapshots  ·  5 moments", SnapshotGalleryLogic.GroupHeading("Imported snapshots", 5));
+    }
+
+    [Fact]
     public void ReconcileImportsNewAndHidesMissing()
     {
         var records = new[] { M(1, "A"), M(2, "B") };

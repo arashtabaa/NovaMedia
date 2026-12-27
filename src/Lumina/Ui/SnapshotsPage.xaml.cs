@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using Lumina.Library;
+using Lumina.Settings;
 using Lumina.Snapshots;
 using Lumina.Ui;
 
@@ -69,6 +70,9 @@ public partial class SnapshotsPage : UserControl
                 Render(keepScroll: true);
             }
         };
+        bool byTitle = SnapshotGalleryLogic.GroupingDefault(AppSettings.Get("snapshots.grouping")) == "by-title";
+        GroupByTitle.IsChecked = byTitle;
+        GroupAll.IsChecked = !byTitle;
         PreviewKeyDown += OnPageKey;
         Stage.SizeChanged += (_, _) => { LayoutPhoto(); ApplyZoom(); };
     }
@@ -105,7 +109,7 @@ public partial class SnapshotsPage : UserControl
         _quietSearch = false;
         SearchHint.Visibility = Visibility.Visible;
         ChipAll.IsChecked = true;
-        GroupAll.IsChecked = true;
+        // Grouping keeps the user's remembered choice; opening one moment must not flatten the gallery.
         _shownCount = BatchSize;
         _ = ReloadAsync(momentId);
     }
@@ -187,7 +191,7 @@ public partial class SnapshotsPage : UserControl
             if (heading != null)
                 GroupsHost.Children.Add(new TextBlock
                 {
-                    Text = heading,
+                    Text = SnapshotGalleryLogic.GroupHeading(heading, moments.Count),
                     Style = (Style)FindResource("Lumina.Text.Section"),
                     Margin = new Thickness(0, GroupsHost.Children.Count == 0 ? 0 : 26, 0, 12),
                 });
@@ -199,6 +203,7 @@ public partial class SnapshotsPage : UserControl
                     var tile = CreateTile(moment, w, h,
                         onOpen: () => ShowLightbox(moment),
                         onPlay: () => PlayRequested?.Invoke(moment),
+                        onFavorite: () => ToggleFavorite(moment),
                         onDelete: () => DeleteMoment(moment));
                     tile.Margin = new Thickness(0, 0, Gap, 0);
                     _tiles[moment.Id] = tile;
@@ -255,7 +260,7 @@ public partial class SnapshotsPage : UserControl
         else if (ChipFavorites.IsChecked == true && SearchBox.Text.Trim().Length == 0)
         {
             EmptyTitle.Text = "No favorites yet";
-            EmptyBody.Text = "Open a snapshot and add it to favorites from its menu; it will wait for you here.";
+            EmptyBody.Text = "Hover a snapshot and tap its star, or open it and add it to favorites from its menu; it will wait for you here.";
         }
         else
         {
@@ -267,11 +272,12 @@ public partial class SnapshotsPage : UserControl
     // ---------- tiles ----------
 
     /// <summary>
-    /// One moment as a tile, shared with Home and the details page shelf. No star on the tile:
-    /// favoriting lives inside the large view only, so the picture stays clean.
+    /// One moment as a tile, shared with Home and the details page shelf. At rest it is a plain
+    /// photo with only the title and time gradient; the favorite star and play button appear on
+    /// hover (or keyboard focus) and leave with it.
     /// </summary>
     public static Border CreateTile(Db.Snapshot moment, double width, double height,
-        Action onOpen, Action onPlay, Action? onDelete = null)
+        Action onOpen, Action onPlay, Action? onFavorite = null, Action? onDelete = null)
     {
         var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
         _ = LoadThumbAsync(image, moment.ImagePath, 640);
@@ -280,7 +286,6 @@ public partial class SnapshotsPage : UserControl
         {
             VerticalAlignment = VerticalAlignment.Bottom,
             Padding = new Thickness(12, 26, 12, 10),
-            Opacity = 0,
             IsHitTestVisible = false,
             Background = new LinearGradientBrush(
                 new GradientStopCollection
@@ -300,13 +305,18 @@ public partial class SnapshotsPage : UserControl
             .Where(s => s.Length > 0));
         if (sub.Length > 0)
             overlayText.Children.Add(new TextBlock { Text = sub, Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12 });
+        TextBlock? dialogue = null;
         if (!string.IsNullOrWhiteSpace(moment.Dialogue))
-            overlayText.Children.Add(new TextBlock
+        {
+            dialogue = new TextBlock
             {
                 Text = moment.Dialogue.Trim(), Foreground = Brushes.White, FontSize = 12.5,
                 TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 36,
                 FlowDirection = TextDirection.For(moment.Dialogue),
-            });
+                Visibility = Visibility.Collapsed,
+            };
+            overlayText.Children.Add(dialogue);
+        }
         overlay.Child = overlayText;
 
         var grid = new Grid();
@@ -326,19 +336,53 @@ public partial class SnapshotsPage : UserControl
             grid.Children.Add(chip);
         }
 
+        // The app's own primary pill in the user's accent, exactly like Play elsewhere,
+        // never a foreign black square over the photo.
+        var playIcon = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20 };
+        playIcon.SetResourceReference(Wpf.Ui.Controls.SymbolIcon.ForegroundProperty, "Lumina.Brush.OnAccent");
         var play = new Button
         {
-            Width = 46, Height = 46, Opacity = 0,
+            Width = 46, Height = 46, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Cursor = Cursors.Hand, Focusable = true,
-            Style = TryStyle("Lumina.Btn.Glass"),
-            Content = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20, Foreground = Brushes.White },
+            Style = TryStyle("Lumina.Btn.Primary"),
+            Content = playIcon,
         };
         System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
         play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
         play.IsHitTestVisible = false;
         play.Click += (_, e) => { e.Handled = true; onPlay(); };
         grid.Children.Add(play);
+
+        bool favorite = moment.Favorite;
+        var starIcon = new Wpf.Ui.Controls.SymbolIcon
+        {
+            Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = favorite, FontSize = 17,
+            Foreground = favorite ? new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)) : Brushes.White,
+        };
+        var star = new Button
+        {
+            Width = 34, Height = 34, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
+            Style = TryStyle("Lumina.Btn.Secondary"),
+            Content = starIcon,
+            ToolTip = favorite ? "Favorited" : "Add to favorites",
+            Visibility = onFavorite != null ? Visibility.Visible : Visibility.Collapsed,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
+        star.IsHitTestVisible = false;
+        star.Click += (_, e) =>
+        {
+            e.Handled = true;
+            favorite = !favorite;
+            starIcon.Filled = favorite;
+            starIcon.Foreground = favorite ? new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)) : Brushes.White;
+            star.ToolTip = favorite ? "Favorited" : "Add to favorites";
+            System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
+            onFavorite?.Invoke();
+        };
+        grid.Children.Add(star);
 
         var tile = new Border
         {
@@ -355,39 +399,62 @@ public partial class SnapshotsPage : UserControl
 
         void Reveal(bool on)
         {
-            overlay.Opacity = on ? 1 : 0;
             play.Opacity = on ? 1 : 0;
             play.IsHitTestVisible = on;
+            star.Opacity = on ? 1 : 0;
+            star.IsHitTestVisible = on;
+            if (dialogue != null) dialogue.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
         }
-        // Keyboard focus on the play button reveals it exactly like hover does.
-        foreach (var btn in new[] { play })
+        tile.Resources["ResetHover"] = (Action)(() => Reveal(false));
+        bool KeyboardMode() => Window.GetWindow(tile) is { } w && FocusMode.GetKeyboard(w);
+        // Keyboard focus reveals the controls exactly like hover, but only in keyboard mode:
+        // a mouse click that hands the tile focus must not leave the hover state stuck on.
+        foreach (var btn in new[] { play, star })
         {
-            btn.GotKeyboardFocus += (_, _) => Reveal(true);
-            btn.LostKeyboardFocus += (_, _) => { if (!tile.IsKeyboardFocusWithin && !tile.IsMouseOver) Reveal(false); };
+            btn.GotKeyboardFocus += (_, _) => { if (KeyboardMode()) Reveal(true); };
+            btn.LostKeyboardFocus += (_, _) =>
+            {
+                if (!tile.IsMouseOver && !(tile.IsKeyboardFocusWithin && KeyboardMode())) Reveal(false);
+            };
         }
         tile.MouseEnter += (_, _) => Reveal(true);
-        tile.MouseLeave += (_, _) => { if (!tile.IsKeyboardFocused) Reveal(false); };
+        tile.MouseLeave += (_, _) =>
+        {
+            if (!(tile.IsKeyboardFocusWithin && KeyboardMode())) Reveal(false);
+        };
         tile.GotKeyboardFocus += (_, _) =>
         {
+            if (!KeyboardMode()) return;
             Reveal(true);
             tile.BorderBrush = (Brush?)Application.Current.TryFindResource("Lumina.Brush.Accent") ?? Brushes.White;
         };
-        tile.LostKeyboardFocus += (_, _) => { Reveal(false); tile.BorderBrush = Brushes.Transparent; };
+        tile.LostKeyboardFocus += (_, _) =>
+        {
+            if (!tile.IsMouseOver) Reveal(false);
+            tile.BorderBrush = Brushes.Transparent;
+        };
         tile.MouseLeftButtonUp += (_, e) =>
         {
             // The play button sits on the tile; its click is its own, not an open.
             for (var d = e.OriginalSource as DependencyObject; d != null && d != tile; d = VisualTreeHelper.GetParent(d))
                 if (d is Button) return;
+            Reveal(false);   // never carry the hover state into the large view and back
             onOpen();
         };
         tile.KeyDown += (_, e) =>
         {
             if (e.OriginalSource is Button) return;   // the play button acts for itself
-            if (e.Key is Key.Enter or Key.Space) { e.Handled = true; onOpen(); }
+            if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Reveal(false); onOpen(); }
             else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
         };
         return tile;
+    }
+
+    /// <summary>Hover chrome off, for navigation away from a tile and back.</summary>
+    public static void ResetHover(Border? tile)
+    {
+        if (tile?.Resources["ResetHover"] is Action reset) reset();
     }
 
     static Style? TryStyle(string key) => Application.Current.TryFindResource(key) as Style;
@@ -415,7 +482,13 @@ public partial class SnapshotsPage : UserControl
         Render();
     }
 
-    void OnFilterChanged(object sender, RoutedEventArgs e) { _shownCount = BatchSize; Render(); }
+    void OnFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender == GroupAll) AppSettings.Set("snapshots.grouping", "all");
+        else if (sender == GroupByTitle) AppSettings.Set("snapshots.grouping", "by-title");
+        _shownCount = BatchSize;
+        Render();
+    }
     void OnSortChanged(object sender, SelectionChangedEventArgs e) { if (IsLoaded) Render(); }
 
     void OnOpenFolder(object sender, RoutedEventArgs e)
@@ -437,6 +510,7 @@ public partial class SnapshotsPage : UserControl
     void ReplaceLocal(Db.Snapshot updated)
     {
         _all = _all.Select(m => m.Id == updated.Id ? updated : m).ToList();
+        _flat = _flat.Select(m => m.Id == updated.Id ? updated : m).ToList();
         if (_lightboxMoment?.Id == updated.Id) _lightboxMoment = updated;
     }
 
@@ -445,7 +519,9 @@ public partial class SnapshotsPage : UserControl
         var updated = moment with { Favorite = !moment.Favorite };
         Db.SetSnapshotFavorite(moment.Id, updated.Favorite);
         ReplaceLocal(updated);
-        Render(keepScroll: true);
+        // From a tile the star already flipped in place; a full re-render would drop the hover
+        // state under the mouse. The favorites filter and the large view still re-render at once.
+        if (ChipFavorites.IsChecked == true || Lightbox.Visibility == Visibility.Visible) Render(keepScroll: true);
         if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated, keepZoom: true);
         Changed?.Invoke();
     }
@@ -506,6 +582,7 @@ public partial class SnapshotsPage : UserControl
 
     void ShowLightbox(Db.Snapshot moment)
     {
+        foreach (var tile in _tiles.Values) ResetHover(tile);
         _lightboxMoment = moment;
         Lightbox.Visibility = Visibility.Visible;
         FillLightbox(moment);
@@ -687,7 +764,12 @@ public partial class SnapshotsPage : UserControl
     {
         _zoom = SnapshotLightboxLogic.Zoom.Fit;
         Lightbox.Visibility = Visibility.Collapsed;
-        if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)) tile.Focus();
+        foreach (var t in _tiles.Values) ResetHover(t);
+        // Focus returns to the tile only for keyboard users; for the mouse it would leave
+        // the hover chrome stuck on a tile the pointer is not over.
+        if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)
+            && Window.GetWindow(this) is { } w && FocusMode.GetKeyboard(w)) tile.Focus();
+        else Keyboard.ClearFocus();
         _lightboxMoment = null;
     }
 

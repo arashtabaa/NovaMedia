@@ -43,9 +43,9 @@
                                      Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,14,8" VerticalAlignment="Center">
-                        <RadioButton x:Name="GroupAll" Content="All moments" GroupName="snapgroup" IsChecked="True"
+                        <RadioButton x:Name="GroupAll" Content="All moments" GroupName="snapgroup"
                                      Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
-                        <RadioButton x:Name="GroupByTitle" Content="By title" GroupName="snapgroup"
+                        <RadioButton x:Name="GroupByTitle" Content="By title" GroupName="snapgroup" IsChecked="True"
                                      Style="{StaticResource Lumina.Seg.Item}" Click="OnFilterChanged" />
                     </StackPanel>
                     <ComboBox x:Name="SortBox" Width="170" Margin="0,0,0,8" VerticalAlignment="Center"
