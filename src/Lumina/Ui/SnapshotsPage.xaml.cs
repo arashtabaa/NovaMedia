@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using Lumina.Library;
 using Lumina.Snapshots;
@@ -38,6 +39,13 @@ public partial class SnapshotsPage : UserControl
     bool _folderMissing;
     double _renderedWidth;
     Db.Snapshot? _lightboxMoment;
+    SnapshotLightboxLogic.Zoom _zoom = SnapshotLightboxLogic.Zoom.Fit;
+    double _fitW, _fitH;
+    bool _dragging;
+    Point _dragStart;
+    SnapshotLightboxLogic.Zoom _dragZoom;
+    int _lightboxSeq;
+    readonly System.Windows.Threading.DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
 
     public SnapshotsPage()
@@ -54,6 +62,8 @@ public partial class SnapshotsPage : UserControl
             }
         };
         PreviewKeyDown += OnPageKey;
+        _idleTimer.Tick += (_, _) => { _idleTimer.Stop(); FadeChrome(show: false); };
+        Stage.SizeChanged += (_, _) => { LayoutPhoto(); ApplyZoom(); };
     }
 
     // ---------- loading ----------
@@ -397,7 +407,7 @@ public partial class SnapshotsPage : UserControl
         Db.SetSnapshotFavorite(moment.Id, updated.Favorite);
         ReplaceLocal(updated);
         Render(keepScroll: true);
-        if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated);
+        if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated, keepZoom: true);
     }
 
     void DeleteMoment(Db.Snapshot moment)
@@ -459,24 +469,32 @@ public partial class SnapshotsPage : UserControl
         _lightboxMoment = moment;
         Lightbox.Visibility = Visibility.Visible;
         FillLightbox(moment);
-        LbPlay.Focus();
+        ShowChrome();
+        if (LbPlay.Visibility == Visibility.Visible) LbPlay.Focus();
+        else CloseBtn.Focus();
     }
 
-    void FillLightbox(Db.Snapshot moment)
+    void FillLightbox(Db.Snapshot moment, bool keepZoom = false)
     {
         _lightboxMoment = moment;
+        if (!keepZoom) _zoom = SnapshotLightboxLogic.Zoom.Fit;
+        int seq = ++_lightboxSeq;
+        bool imageThere = File.Exists(moment.ImagePath);
+        LbNoImage.Visibility = imageThere ? Visibility.Collapsed : Visibility.Visible;
         LightboxImage.Source = null;
-        _ = LoadThumbAsync(LightboxImage, moment.ImagePath, 2560);
-        LbTitle.Text = moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath);
+        BackdropImage.Source = null;
+        if (imageThere) _ = LoadLightboxAsync(moment, seq);
+        LayoutPhoto();
+        ApplyZoom();
+        if (!keepZoom) Crossfade();
+
+        LbTitle.Text = SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath);
         var taken = DateTimeOffset.FromUnixTimeSeconds(moment.CreatedAt).LocalDateTime;
-        var meta = new[]
-        {
+        LbMeta.Text = SnapshotLightboxLogic.OverlayMeta(
             moment.Sub,
-            moment.PositionSec is { } p ? "Scene " + MediaItem.Clock(p) : "",
+            moment.PositionSec is { } pos ? "Scene " + MediaItem.Clock(pos) : null,
             taken.ToString("d MMM yyyy, HH:mm", CultureInfo.CurrentCulture),
-            Path.GetFileName(moment.ImagePath),
-        }.Where(s => s.Length > 0);
-        LbMeta.Text = string.Join("  ·  ", meta);
+            Path.GetFileName(moment.ImagePath));
         bool hasDialogue = !string.IsNullOrWhiteSpace(moment.Dialogue);
         LbDialogue.Visibility = hasDialogue ? Visibility.Visible : Visibility.Collapsed;
         if (hasDialogue)
@@ -487,19 +505,204 @@ public partial class SnapshotsPage : UserControl
         bool sourceGone = moment.CanReturn && !File.Exists(moment.SourcePath);
         LbPlay.Visibility = moment.CanReturn && !sourceGone ? Visibility.Visible : Visibility.Collapsed;
         LbLocate.Visibility = sourceGone ? Visibility.Visible : Visibility.Collapsed;
-        LbMissing.Visibility = !moment.CanReturn || sourceGone ? Visibility.Visible : Visibility.Collapsed;
-        LbMissing.Text = sourceGone
-            ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
-            : "This picture was already in the snapshot folder, so its scene is unknown and there is nowhere to go back to.";
+        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone);
+        LbMissing.Visibility = note != null ? Visibility.Visible : Visibility.Collapsed;
+        LbMissing.Text = note ?? "";
         LbFavoriteIcon.Filled = moment.Favorite;
-        LbFavoriteText.Text = moment.Favorite ? "Favorited" : "Favorite";
+        LbFavoriteIcon.Foreground = moment.Favorite
+            ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White;
+        System.Windows.Automation.AutomationProperties.SetName(LbFavorite,
+            moment.Favorite ? "Remove from favorites" : "Add to favorites");
+        LbFavorite.ToolTip = moment.Favorite ? "Favorited" : "Favorite";
         int i = _flat.FindIndex(m => m.Id == moment.Id);
         PrevBtn.Visibility = i > 0 ? Visibility.Visible : Visibility.Collapsed;
         NextBtn.Visibility = i >= 0 && i < _flat.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
+        LbCounter.Text = SnapshotLightboxLogic.Counter(i, _flat.Count);
+        LbCounterChip.Visibility = _flat.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        BuildFilmstrip(i);
+    }
+
+    async Task LoadLightboxAsync(Db.Snapshot moment, int seq)
+    {
+        var main = await Task.Run(() =>
+            Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 2560, CultureInfo.InvariantCulture) as ImageSource);
+        if (seq != _lightboxSeq) return;
+        if (main == null) LbNoImage.Visibility = Visibility.Visible;
+        else LightboxImage.Source = main;
+        var backdrop = await Task.Run(() =>
+            Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 640, CultureInfo.InvariantCulture) as ImageSource);
+        if (seq == _lightboxSeq) BackdropImage.Source = backdrop;
+    }
+
+    /// <summary>Restrained crossfade between moments, following the app motion tokens; instant when Windows animation is off.</summary>
+    void Crossfade()
+    {
+        if (!SystemParameters.ClientAreaAnimation) { PhotoFrame.Opacity = 1; return; }
+        var fade = new DoubleAnimation(0.35, 1, new Duration(TimeSpan.FromMilliseconds(200)))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+        };
+        PhotoFrame.BeginAnimation(OpacityProperty, fade);
+    }
+
+    /// <summary>The photo at its real aspect, centred with breathing room; never stretched.</summary>
+    void LayoutPhoto()
+    {
+        if (_lightboxMoment is not { } m || Stage.ActualWidth < 50 || Stage.ActualHeight < 50) return;
+        double aspect = Math.Clamp(m.Aspect, 0.2, 5);
+        _fitW = Math.Min(Stage.ActualWidth, Stage.ActualHeight * aspect);
+        _fitH = _fitW / aspect;
+        PhotoFrame.Width = _fitW;
+        PhotoFrame.Height = _fitH;
+        PhotoInner.Clip = new RectangleGeometry(new Rect(0, 0, _fitW, _fitH), 14, 14);
+    }
+
+    void ApplyZoom()
+    {
+        _zoom = SnapshotLightboxLogic.ClampPan(_zoom, _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
+        var group = new TransformGroup();
+        group.Children.Add(new ScaleTransform(_zoom.Scale, _zoom.Scale));
+        group.Children.Add(new TranslateTransform(_zoom.X, _zoom.Y));
+        PhotoFrame.RenderTransform = group;
+        Stage.Cursor = _zoom.IsFit ? Cursors.Arrow : _dragging ? Cursors.SizeAll : Cursors.Hand;
+    }
+
+    void BuildFilmstrip(int current)
+    {
+        LbStrip.Children.Clear();
+        var (start, count) = SnapshotLightboxLogic.FilmstripWindow(_flat.Count, current);
+        LbStripHost.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        for (int k = start; k < start + count; k++)
+        {
+            var moment = _flat[k];
+            bool isCurrent = k == current;
+            var image = new Image { Stretch = Stretch.UniformToFill };
+            _ = LoadThumbAsync(image, moment.ImagePath, 320);
+            var thumb = new Border
+            {
+                Width = 96, Height = 54, Margin = new Thickness(4, 0, 4, 0),
+                CornerRadius = new CornerRadius(10), ClipToBounds = true,
+                Background = (Brush?)FindResource("Lumina.Brush.Surface") ?? Brushes.Black,
+                BorderThickness = new Thickness(2),
+                BorderBrush = isCurrent
+                    ? (Brush?)FindResource("Lumina.Brush.Accent") ?? Brushes.White
+                    : Brushes.Transparent,
+                Opacity = isCurrent ? 1 : 0.55,
+                Cursor = Cursors.Hand, Child = image, Tag = moment,
+                ToolTip = SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath),
+            };
+            thumb.Clip = new RectangleGeometry(new Rect(0, 0, 96, 54), 10, 10);
+            System.Windows.Automation.AutomationProperties.SetName(thumb,
+                "Snapshot " + (k + 1) + ": " + SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath));
+            thumb.MouseEnter += (_, _) => thumb.Opacity = 1;
+            thumb.MouseLeave += (_, _) => thumb.Opacity = isCurrent ? 1 : 0.55;
+            thumb.MouseLeftButtonUp += (_, e) => { e.Handled = true; FillLightbox(moment); ShowChrome(); };
+            LbStrip.Children.Add(thumb);
+        }
+    }
+
+    // ---------- chrome fade, like the player ----------
+
+    UIElement[] ChromeElements => new UIElement[] { PrevBtn, NextBtn, CloseBtn, LbCounterChip, LbActions, LbStripHost };
+
+    void ShowChrome()
+    {
+        FadeChrome(show: true);
+        _idleTimer.Stop();
+        if (Lightbox.Visibility == Visibility.Visible) _idleTimer.Start();
+    }
+
+    void FadeChrome(bool show)
+    {
+        // Never hide controls from someone navigating by keyboard.
+        if (!show && Lightbox.IsKeyboardFocusWithin) return;
+        foreach (var el in ChromeElements)
+        {
+            el.IsHitTestVisible = show;
+            if (!SystemParameters.ClientAreaAnimation) { el.Opacity = show ? 1 : 0; continue; }
+            el.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(show ? 1 : 0, new Duration(TimeSpan.FromMilliseconds(200))));
+        }
+    }
+
+    void OnLightboxMouseMove(object sender, MouseEventArgs e) => ShowChrome();
+    void OnLightboxMouseLeave(object sender, MouseEventArgs e) { _idleTimer.Stop(); FadeChrome(show: false); }
+
+    void OnDeleteHover(object sender, MouseEventArgs e) =>
+        LbDeleteIcon.Foreground = (Brush?)FindResource("Lumina.Brush.Danger") ?? Brushes.White;
+    void OnDeleteLeave(object sender, MouseEventArgs e) => LbDeleteIcon.Foreground = Brushes.White;
+
+    // ---------- zoom and pan ----------
+
+    void OnStageWheel(object sender, MouseWheelEventArgs e)
+    {
+        var p = e.GetPosition(Stage);
+        _zoom = SnapshotLightboxLogic.ZoomAt(_zoom, Math.Pow(1.0015, e.Delta),
+            p.X - Stage.ActualWidth / 2, p.Y - Stage.ActualHeight / 2,
+            _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
+        ApplyZoom();
+        ShowChrome();
+        e.Handled = true;
+    }
+
+    static bool FromButton(object source)
+    {
+        for (var d = source as DependencyObject; d != null; d = VisualTreeHelper.GetParent(d))
+            if (d is Button) return true;
+        return false;
+    }
+
+    void OnStageMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (FromButton(e.OriginalSource)) return;
+        if (e.ClickCount == 2)
+        {
+            if (_zoom.IsFit && _lightboxMoment is { } m)
+            {
+                double natural = m.Width ?? (LightboxImage.Source as BitmapSource)?.PixelWidth ?? 0;
+                double scale = SnapshotLightboxLogic.ActualScale(natural, _fitW);
+                var p = e.GetPosition(Stage);
+                _zoom = SnapshotLightboxLogic.ZoomAt(_zoom, scale,
+                    p.X - Stage.ActualWidth / 2, p.Y - Stage.ActualHeight / 2,
+                    _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
+            }
+            else _zoom = SnapshotLightboxLogic.Zoom.Fit;
+            ApplyZoom();
+            e.Handled = true;
+            return;
+        }
+        if (_zoom.IsFit) return;
+        _dragging = true;
+        _dragStart = e.GetPosition(Stage);
+        _dragZoom = _zoom;
+        Stage.CaptureMouse();
+        ApplyZoom();
+        e.Handled = true;
+    }
+
+    void OnStageMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_dragging) return;
+        var p = e.GetPosition(Stage);
+        _zoom = SnapshotLightboxLogic.ClampPan(
+            _dragZoom with { X = _dragZoom.X + p.X - _dragStart.X, Y = _dragZoom.Y + p.Y - _dragStart.Y },
+            _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
+        ApplyZoom();
+    }
+
+    void OnStageMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        Stage.ReleaseMouseCapture();
+        ApplyZoom();
+        e.Handled = true;
     }
 
     void CloseLightbox()
     {
+        _idleTimer.Stop();
+        _zoom = SnapshotLightboxLogic.Zoom.Fit;
         Lightbox.Visibility = Visibility.Collapsed;
         if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)) tile.Focus();
         _lightboxMoment = null;
@@ -509,7 +712,7 @@ public partial class SnapshotsPage : UserControl
     {
         if (_lightboxMoment is not { } m) return;
         int i = _flat.FindIndex(x => x.Id == m.Id) + dir;
-        if (i >= 0 && i < _flat.Count) FillLightbox(_flat[i]);
+        if (i >= 0 && i < _flat.Count) { FillLightbox(_flat[i]); ShowChrome(); }
     }
 
     void OnLightboxBackdrop(object sender, MouseButtonEventArgs e) => CloseLightbox();
@@ -580,7 +783,10 @@ public partial class SnapshotsPage : UserControl
         {
             switch (e.Key)
             {
-                case Key.Escape: CloseLightbox(); e.Handled = true; break;
+                case Key.Escape:
+                    if (!_zoom.IsFit) { _zoom = SnapshotLightboxLogic.Zoom.Fit; ApplyZoom(); }
+                    else CloseLightbox();
+                    e.Handled = true; break;
                 case Key.Left: StepLightbox(-1); e.Handled = true; break;
                 case Key.Right: StepLightbox(1); e.Handled = true; break;
                 case Key.Delete: if (_lightboxMoment is { } m) DeleteMoment(m); e.Handled = true; break;

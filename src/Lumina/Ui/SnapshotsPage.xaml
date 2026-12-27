@@ -72,64 +72,140 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Large view -->
-        <Grid x:Name="Lightbox" Visibility="Collapsed" Panel.ZIndex="5">
-            <Border Background="#E60B0B10" MouseLeftButtonDown="OnLightboxBackdrop" />
-            <Grid Margin="36,24,36,24">
+        <!-- Large view: cinematic. The moment itself, blurred and darkened, is the backdrop;
+             the photo floats centred with breathing room, its story on a bottom gradient,
+             Play from here the one primary action, the rest quiet glass, filmstrip below. -->
+        <Grid x:Name="Lightbox" Visibility="Collapsed" Panel.ZIndex="5"
+              MouseMove="OnLightboxMouseMove" MouseLeave="OnLightboxMouseLeave">
+            <!-- Blurred backdrop from the snapshot itself -->
+            <Image x:Name="BackdropImage" Stretch="UniformToFill" Opacity="0.55"
+                   RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+                <Image.RenderTransform>
+                    <ScaleTransform ScaleX="1.15" ScaleY="1.15" />
+                </Image.RenderTransform>
+                <Image.Effect>
+                    <BlurEffect Radius="60" />
+                </Image.Effect>
+            </Image>
+            <Border MouseLeftButtonDown="OnLightboxBackdrop">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#B30B0B10" Offset="0" />
+                        <GradientStop Color="#8C0B0B10" Offset="0.45" />
+                        <GradientStop Color="#E60B0B10" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <Border Grid.Row="0" CornerRadius="14" ClipToBounds="True" Background="#FF101016"
-                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Image x:Name="LightboxImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
-                </Border>
-                <Button Grid.Row="0" x:Name="PrevBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
-                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
-                        Click="OnPrev" AutomationProperties.Name="Previous snapshot">
-                    <ui:SymbolIcon Symbol="ChevronLeft24" FontSize="24" Foreground="White" />
-                </Button>
-                <Button Grid.Row="0" x:Name="NextBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
-                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"
-                        Click="OnNext" AutomationProperties.Name="Next snapshot">
-                    <ui:SymbolIcon Symbol="ChevronRight24" FontSize="24" Foreground="White" />
-                </Button>
-                <Button Grid.Row="0" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44"
-                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0"
-                        Click="OnCloseLightbox" AutomationProperties.Name="Close">
-                    <ui:SymbolIcon Symbol="Dismiss24" FontSize="20" Foreground="White" />
-                </Button>
 
-                <StackPanel Grid.Row="1" Margin="4,16,4,0">
-                    <TextBlock x:Name="LbTitle" Style="{StaticResource Lumina.Text.Section}" Foreground="White" TextWrapping="Wrap" />
-                    <TextBlock x:Name="LbMeta" Style="{StaticResource Lumina.Text.Muted}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                    <TextBlock x:Name="LbDialogue" Style="{StaticResource Lumina.Text.Label}" Foreground="White"
-                               Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
-                    <TextBlock x:Name="LbMissing" Style="{StaticResource Lumina.Text.Muted}" Margin="0,8,0,0"
-                               TextWrapping="Wrap" Visibility="Collapsed" />
-                    <WrapPanel Margin="0,14,0,0">
-                        <Button x:Name="LbPlay" Style="{StaticResource Lumina.Btn.Primary}" Margin="0,0,10,8" Click="OnPlayFromHere">
+                <!-- Stage: the photo, zoomable, with floating chrome -->
+                <Grid x:Name="Stage" Grid.Row="0" Margin="56,28,56,4" ClipToBounds="True"
+                      MouseWheel="OnStageWheel" MouseLeftButtonDown="OnStageMouseDown"
+                      MouseLeftButtonUp="OnStageMouseUp" MouseMove="OnStageMouseMove">
+                    <Border x:Name="PhotoFrame" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            CornerRadius="{StaticResource Lumina.Radius.Surface}"
+                            BorderThickness="1" BorderBrush="{DynamicResource Lumina.Brush.Border}"
+                            Background="{DynamicResource Lumina.Brush.Surface}"
+                            RenderTransformOrigin="0.5,0.5">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="40" ShadowDepth="10" Opacity="0.55" Color="#000000" Direction="270" />
+                        </Border.Effect>
+                        <Grid x:Name="PhotoInner">
+                            <Image x:Name="LightboxImage" Stretch="Fill"
+                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                            <StackPanel x:Name="LbNoImage" Visibility="Collapsed" VerticalAlignment="Center"
+                                        HorizontalAlignment="Center" Margin="24">
+                                <ui:SymbolIcon Symbol="Camera24" FontSize="40" HorizontalAlignment="Center"
+                                               Foreground="{DynamicResource Lumina.Brush.TextFaint}" />
+                                <TextBlock Text="This picture could not be opened." Margin="0,12,0,0"
+                                           Style="{StaticResource Lumina.Text.Muted}" TextAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Bottom gradient carrying the story of the moment -->
+                    <Border VerticalAlignment="Bottom" IsHitTestVisible="False" Padding="28,72,28,20">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0" />
+                                <GradientStop Color="#CC000000" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <StackPanel MaxWidth="680" HorizontalAlignment="Left">
+                            <TextBlock x:Name="LbTitle" Style="{StaticResource Lumina.Text.Section}" Foreground="White"
+                                       FontSize="24" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="72" />
+                            <TextBlock x:Name="LbMeta" Style="{StaticResource Lumina.Text.Muted}" Margin="0,4,0,0"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="LbDialogue" Style="{StaticResource Lumina.Text.Label}" Foreground="White"
+                                       FontSize="16" Margin="0,8,0,0" TextWrapping="Wrap" MaxHeight="72"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            <TextBlock x:Name="LbMissing" Style="{StaticResource Lumina.Text.Muted}" Margin="0,8,0,0"
+                                       TextWrapping="Wrap" MaxWidth="640" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Floating chrome: fades when the mouse rests, like the player -->
+                    <Border x:Name="LbCounterChip" HorizontalAlignment="Center" VerticalAlignment="Top"
+                            Margin="0,4,0,0" Padding="12,4,12,5" CornerRadius="999" Background="#99000000"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" IsHitTestVisible="False">
+                        <TextBlock x:Name="LbCounter" Foreground="White" FontSize="12" />
+                    </Border>
+                    <Button x:Name="PrevBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4,0,0,0"
+                            Click="OnPrev" AutomationProperties.Name="Previous snapshot" ToolTip="Previous snapshot">
+                        <ui:SymbolIcon Symbol="ChevronLeft24" FontSize="24" Foreground="White" />
+                    </Button>
+                    <Button x:Name="NextBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="48" Height="48"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0"
+                            Click="OnNext" AutomationProperties.Name="Next snapshot" ToolTip="Next snapshot">
+                        <ui:SymbolIcon Symbol="ChevronRight24" FontSize="24" Foreground="White" />
+                    </Button>
+                    <Button x:Name="CloseBtn" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0"
+                            Click="OnCloseLightbox" AutomationProperties.Name="Close" ToolTip="Close">
+                        <ui:SymbolIcon Symbol="Dismiss24" FontSize="20" Foreground="White" />
+                    </Button>
+
+                    <!-- Actions: Play from here primary, the rest quiet glass -->
+                    <StackPanel x:Name="LbActions" Orientation="Horizontal" HorizontalAlignment="Right"
+                                VerticalAlignment="Bottom" Margin="0,0,4,16">
+                        <Button x:Name="LbLocate" Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,0"
+                                Content="Locate file" Click="OnLocate" Visibility="Collapsed" />
+                        <Button x:Name="LbPlay" Style="{StaticResource Lumina.Btn.Primary}" Margin="0,0,10,0" Click="OnPlayFromHere">
                             <StackPanel Orientation="Horizontal">
                                 <ui:SymbolIcon Symbol="Play24" Filled="True" FontSize="17" Margin="0,0,8,0" />
                                 <TextBlock Text="Play from here" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="LbLocate" Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
-                                Content="Locate file" Click="OnLocate" Visibility="Collapsed" />
-                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
-                                Content="Copy image" Click="OnCopy" />
-                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
-                                Content="Show in folder" Click="OnReveal" />
-                        <Button x:Name="LbFavorite" Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8" Click="OnFavorite">
-                            <StackPanel Orientation="Horizontal">
-                                <ui:SymbolIcon x:Name="LbFavoriteIcon" Symbol="Star24" FontSize="17" Margin="0,0,8,0" />
-                                <TextBlock x:Name="LbFavoriteText" Text="Favorite" />
-                            </StackPanel>
+                        <Button x:Name="LbCopy" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44" Margin="0,0,8,0"
+                                Click="OnCopy" AutomationProperties.Name="Copy image" ToolTip="Copy image">
+                            <ui:SymbolIcon Symbol="Copy24" FontSize="19" Foreground="White" />
                         </Button>
-                        <Button Style="{StaticResource Lumina.Btn.Secondary}" Margin="0,0,10,8"
-                                Content="Delete" Click="OnDelete" />
-                    </WrapPanel>
-                </StackPanel>
+                        <Button x:Name="LbReveal" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44" Margin="0,0,8,0"
+                                Click="OnReveal" AutomationProperties.Name="Show in folder" ToolTip="Show in folder">
+                            <ui:SymbolIcon Symbol="FolderOpen24" FontSize="19" Foreground="White" />
+                        </Button>
+                        <Button x:Name="LbFavorite" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44" Margin="0,0,8,0"
+                                Click="OnFavorite" AutomationProperties.Name="Favorite" ToolTip="Favorite">
+                            <ui:SymbolIcon x:Name="LbFavoriteIcon" Symbol="Star24" FontSize="19" Foreground="White" />
+                        </Button>
+                        <Button x:Name="LbDelete" Style="{StaticResource Lumina.Btn.Glass}" Width="44" Height="44"
+                                Click="OnDelete" AutomationProperties.Name="Delete" ToolTip="Delete"
+                                MouseEnter="OnDeleteHover" MouseLeave="OnDeleteLeave">
+                            <ui:SymbolIcon x:Name="LbDeleteIcon" Symbol="Delete24" FontSize="19" Foreground="White" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Filmstrip of neighbouring moments -->
+                <Border x:Name="LbStripHost" Grid.Row="1" Padding="0,10,0,18" HorizontalAlignment="Center">
+                    <StackPanel x:Name="LbStrip" Orientation="Horizontal" />
+                </Border>
             </Grid>
         </Grid>
     </Grid>
