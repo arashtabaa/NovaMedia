@@ -71,7 +71,7 @@ public static class DialogueSearchDialog
 
         var hits = new List<DialogueSearch.Cue>();
         var history = LoadHistory();
-        bool HistoryMode => box.Text.Trim().Length == 0 && history.Count > 0;
+        bool HistoryMode() => box.Text.Trim().Length == 0 && history.Count > 0;
         var dialog = ConfirmDialog.Form(owner, "Search dialogue", "Jump to line", panel, width: 680);
         dialog.OkBtn.IsEnabled = false;
 
@@ -85,7 +85,7 @@ public static class DialogueSearchDialog
         void Refresh()
         {
             list.Items.Clear();
-            if (HistoryMode)
+            if (HistoryMode())
             {
                 hits = new List<DialogueSearch.Cue>();
                 foreach (var entry in history) list.Items.Add(HistoryRow(entry));
@@ -185,7 +185,7 @@ public static class DialogueSearchDialog
             box.TextAlignment = rtl ? TextAlignment.Right : TextAlignment.Left;
             Refresh();
         };
-        list.MouseDoubleClick += (_, _) => { if (!HistoryMode && list.SelectedIndex >= 0) dialog.OnOk(null!, null!); };
+        list.MouseDoubleClick += (_, _) => { if (!HistoryMode() && list.SelectedIndex >= 0) dialog.OnOk(null!, null!); };
         Refresh();
         dialog.Loaded += (_, _) => box.Focus();
 
@@ -198,7 +198,7 @@ public static class DialogueSearchDialog
                 DialogNav.FindAncestor<ListBox>(Keyboard.FocusedElement as DependencyObject) == list;
             if (inSearch && e.Key is Key.Down or Key.Up or Key.PageDown or Key.PageUp)
             {
-                int count = HistoryMode ? history.Count : hits.Count;
+                int count = HistoryMode() ? history.Count : hits.Count;
                 if (count == 0) return;
                 int step = e.Key switch { Key.Down => 1, Key.Up => -1, Key.PageDown => 10, _ => -10 };
                 list.SelectedIndex = Math.Clamp(list.SelectedIndex + step, 0, count - 1);
@@ -206,12 +206,12 @@ public static class DialogueSearchDialog
                 box.Focus();
                 e.Handled = true;
             }
-            else if (inSearch && e.Key == Key.Enter && HistoryMode && list.SelectedIndex >= 0)
+            else if (inSearch && e.Key == Key.Enter && HistoryMode() && list.SelectedIndex >= 0)
             {
                 UseHistoryEntry(history[list.SelectedIndex]);
                 e.Handled = true;
             }
-            else if (inSearch && e.Key == Key.Delete && HistoryMode && list.SelectedIndex >= 0)
+            else if (inSearch && e.Key == Key.Delete && HistoryMode() && list.SelectedIndex >= 0)
             {
                 RemoveHistoryEntry(history[list.SelectedIndex]);
                 e.Handled = true;
