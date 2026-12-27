@@ -61,6 +61,63 @@ public class HomeLayoutTests
         Assert.DoesNotContain("snapshots", hidden);
     }
 
+    static readonly string[] StandardNav = { "home", "discover", "movies", "shows", "resume", "unwatched", "playlists", "snapshots" };
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("nonsense+more")]
+    public void HeaderKeepsTheStandardOrderWhenNothingWasReordered(string? text) =>
+        Assert.Equal(StandardNav, HomeLayout.NavOrder(text));
+
+    [Fact]
+    public void HidingRowsAloneDoesNotMoveOrRemoveHeaderSections()
+    {
+        var text = HomeLayout.Format(Standard, new HashSet<string> { "snapshots", "movies" });
+        Assert.Equal(StandardNav, HomeLayout.NavOrder(text));
+    }
+
+    [Fact]
+    public void MovingSnapshotsDownOnHomeMovesItInTheHeader()
+    {
+        // The reported case: Snapshots moved below Unwatched in Customise Home.
+        var order = Standard.ToList();
+        order.Remove("snapshots");
+        order.Insert(order.IndexOf("unwatched") + 1, "snapshots");
+        Assert.Equal(
+            new[] { "home", "discover", "movies", "shows", "unwatched", "snapshots", "resume", "playlists" },
+            HomeLayout.NavOrder(HomeLayout.Format(order, new HashSet<string>())));
+    }
+
+    [Fact]
+    public void MovingSnapshotsToTheTopPutsItRightAfterDiscover()
+    {
+        var order = Standard.ToList();
+        order.Remove("snapshots");
+        order.Insert(0, "snapshots");
+        Assert.Equal(
+            new[] { "home", "discover", "snapshots", "movies", "shows", "unwatched", "resume", "playlists" },
+            HomeLayout.NavOrder(HomeLayout.Format(order, new HashSet<string>())));
+    }
+
+    [Fact]
+    public void HiddenSharedRowStillOrdersItsHeaderSection()
+    {
+        var order = Standard.Reverse().ToList();
+        var nav = HomeLayout.NavOrder(HomeLayout.Format(order, new HashSet<string> { "snapshots" }));
+        Assert.Equal(new[] { "home", "discover", "unwatched", "snapshots", "shows", "movies", "resume", "playlists" }, nav);
+    }
+
+    [Fact]
+    public void OlderLayoutWithoutSnapshotsStillGetsEveryHeaderSection()
+    {
+        var older = string.Join("+", Standard.Where(id => id != "snapshots").Reverse());
+        var nav = HomeLayout.NavOrder(older);
+        Assert.Equal(StandardNav.Length, nav.Count);
+        Assert.Equal(StandardNav.OrderBy(id => id), nav.OrderBy(id => id));
+        Assert.Equal("snapshots", nav[5]);   // appended at the end of the shared sections, before Resume
+    }
+
     sealed class LayoutEq : IEqualityComparer<(List<string>, HashSet<string>)>
     {
         public bool Equals((List<string>, HashSet<string>) a, (List<string>, HashSet<string>) b) => a.Item1.SequenceEqual(b.Item1) && a.Item2.SetEquals(b.Item2);

@@ -56,6 +56,31 @@ public static class HomeLayout
         string.Join("+", order.Select(id => hidden.Contains(id) ? "-" + id : id));
 
     public static bool IsDefault(string? text) => Parse(text) is var (o, h) && h.Count == 0 && o.SequenceEqual(Known.Select(k => k.Id));
+
+    /// <summary>The header sections in their standard order, left to right.</summary>
+    public static readonly IReadOnlyList<string> DefaultNav = new[]
+    {
+        "home", "discover", "movies", "shows", "resume", "unwatched", "playlists", "snapshots",
+    };
+
+    // Home rows that are also header sections. Favourites and Collections are shelves only, Playlists is a
+    // section only, so neither side can order the other.
+    static readonly string[] SharedWithNav = { "movies", "shows", "snapshots", "unwatched" };
+
+    /// <summary>
+    /// The header order for a saved Home layout. Library and Discover stay first and Resume and Playlists
+    /// keep their places after the shared sections, which follow the order their rows have on Home, so
+    /// moving Snapshots in Customise Home really moves it in the header too. Hiding a row never hides its
+    /// header section: the row is a shelf, the pill is navigation. A layout that never reordered anything
+    /// (nothing saved, or only rows hidden) keeps the standard header exactly.
+    /// </summary>
+    public static List<string> NavOrder(string? text)
+    {
+        var (order, _) = Parse(text);
+        if (order.SequenceEqual(Known.Select(k => k.Id))) return DefaultNav.ToList();
+        var shared = order.Where(SharedWithNav.Contains);
+        return new[] { "home", "discover" }.Concat(shared).Concat(new[] { "resume", "playlists" }).ToList();
+    }
 }
 
 /// <summary>The rows Home adds on top of the basic shelves: genres, top rated, favourites. Pure, so ordering and grouping are unit tested.</summary>

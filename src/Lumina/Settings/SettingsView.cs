@@ -222,7 +222,12 @@ public sealed class SettingsView : UserControl
                     Width = 300, ItemsSource = d.Choices, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = value,
                 };
                 System.Windows.Automation.AutomationProperties.SetName(cb, d.Label);
-                cb.SelectionChanged += (_, _) => { if (cb.SelectedValue is string s) Commit(d, s); };
+                cb.ToolTip = d.Choices!.FirstOrDefault(c => c.Value == value)?.Label;
+                cb.SelectionChanged += (_, _) =>
+                {
+                    cb.ToolTip = (cb.SelectedItem as Choice)?.Label;
+                    if (cb.SelectedValue is string s) Commit(d, s);
+                };
                 _updaters[d.Key] = v => cb.SelectedValue = v;
                 return cb;
             }

@@ -29,7 +29,9 @@ public static class Shortcuts
         new("audiocycle", "Next audio track", "script-message lumina-cycle audio", new[] { "b", "SHARP" }),
         new("crop", "Next crop ratio", "script-message lumina-do crop", new[] { "c" }),
         new("aspect", "Next aspect ratio", "script-message lumina-do aspect", new[] { "a" }),
-        new("snapshot", "Snapshot", "script-message lumina-snapshot", new[] { "s" }),
+        // s, S, Ctrl+s and Alt+s are mpv's own screenshot keys; every one routes to the host so a
+        // snapshot is always named and recorded, never an anonymous mpv-shot file.
+        new("snapshot", "Snapshot", "script-message lumina-snapshot", new[] { "s", "S", "Ctrl+s", "Alt+s" }),
         new("slower", "Slower", "script-message lumina-speed -0.1", new[] { "[" }),
         new("faster", "Faster", "script-message lumina-speed 0.1", new[] { "]" }),
         new("speedreset", "Normal speed", "set speed 1", new[] { "BS" }),
@@ -56,7 +58,7 @@ public static class Shortcuts
     {
         if (string.IsNullOrWhiteSpace(key) || key.Contains(' ') && key != " ") return false;
         var k = key!;
-        while (k.StartsWith("Ctrl+", StringComparison.OrdinalIgnoreCase) || k.StartsWith("Shift+", StringComparison.OrdinalIgnoreCase)) k = k[(k.IndexOf('+') + 1)..];
+        while (k.StartsWith("Ctrl+", StringComparison.OrdinalIgnoreCase) || k.StartsWith("Shift+", StringComparison.OrdinalIgnoreCase) || k.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase)) k = k[(k.IndexOf('+') + 1)..];
         if (k.Length == 1) return !char.IsControl(k[0]);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -89,6 +91,21 @@ public static class Shortcuts
     /// <summary>The keys in force for one action.</summary>
     public static string[] KeysFor(ShortcutAction a, IReadOnlyDictionary<string, string> overrides) =>
         overrides.TryGetValue(a.Id, out var k) ? new[] { k } : a.DefaultKeys;
+
+    /// <summary>
+    /// The keys that must reach the host snapshot capture in a running player: the snapshot action's
+    /// current keys, plus Ctrl+s and Alt+s (mpv's screenshot keys) unless the user gave one of those
+    /// to another action. Bound with keybind at playback start so they hold even if input.conf
+    /// loading ever fails; a plain mpv screenshot must never be reachable.
+    /// </summary>
+    public static string[] SnapshotHostKeys(IReadOnlyDictionary<string, string> overrides)
+    {
+        var keys = KeysFor(ById["snapshot"], overrides).ToList();
+        foreach (var k in new[] { "Ctrl+s", "Alt+s" })
+            if (!keys.Any(x => Norm(x) == Norm(k)) && UsersOf(k, overrides, except: "snapshot").Count == 0)
+                keys.Add(k);
+        return keys.ToArray();
+    }
 
     /// <summary>Every action that currently uses this key, other than <paramref name="except"/>.</summary>
     public static List<ShortcutAction> UsersOf(string key, IReadOnlyDictionary<string, string> overrides, string? except = null) =>

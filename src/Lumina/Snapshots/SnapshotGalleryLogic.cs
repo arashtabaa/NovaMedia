@@ -9,6 +9,13 @@ public enum SnapshotSort { Newest, Oldest, Title }
 /// <summary>Filtering, searching, sorting and grouping for the gallery. Pure, so it is tested without a window.</summary>
 public static class SnapshotGalleryLogic
 {
+    /// <summary>Grouping remembered from last time; a fresh gallery groups by title, so the
+    /// categories are visible without hunting for the toggle. Only an explicit All moments stays flat.</summary>
+    public static string GroupingDefault(string? saved) => saved == "all" ? "all" : "by-title";
+
+    public static string GroupHeading(string title, int count) =>
+        count == 1 ? $"{title}  ·  1 moment" : $"{title}  ·  {count} moments";
+
     /// <summary>
     /// The moments to show: favorites only when asked, locked sources hidden by the caller's predicate,
     /// and a search that matches title or dialogue with the dialogue search folding, so Persian and

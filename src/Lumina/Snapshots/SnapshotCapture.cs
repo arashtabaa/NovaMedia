@@ -21,14 +21,21 @@ public sealed record SnapshotCaptureSettings(
         var folder = AppSettings.Get("snapshots.folder").Trim();
         return new SnapshotCaptureSettings(
             folder.Length > 0 ? folder : DefaultFolder,
-            AppSettings.Get("snapshots.format"),
-            (int)Math.Round(AppSettings.Num("snapshots.quality")),
+            OneOf(AppSettings.Get("snapshots.format"), "png", "png", "jpg", "webp"),
+            Math.Clamp((int)Math.Round(AppSettings.Num("snapshots.quality")), 40, 100),
             AppSettings.Bool("snapshots.webpLossless"),
-            (int)Math.Round(AppSettings.Num("snapshots.pngCompression")),
-            AppSettings.Get("snapshots.naming"),
+            Math.Clamp((int)Math.Round(AppSettings.Num("snapshots.pngCompression")), 0, 9),
+            OneOf(AppSettings.Get("snapshots.naming"), SnapshotNaming.StyleTitleTime,
+                SnapshotNaming.StyleTitleTime, SnapshotNaming.StyleTitleDate, SnapshotNaming.StyleFileTime,
+                SnapshotNaming.StyleNumbered, SnapshotNaming.StyleCustom),
             AppSettings.Get("snapshots.template"),
-            AppSettings.Get("snapshots.timeFormat"),
-            AppSettings.Get("snapshots.organize"));
+            OneOf(AppSettings.Get("snapshots.timeFormat"), SnapshotNaming.TimeDateLetters,
+                SnapshotNaming.TimeDateLetters, SnapshotNaming.TimeDash, SnapshotNaming.TimeLetters,
+                SnapshotNaming.TimeDots, SnapshotNaming.TimeMinutes, SnapshotNaming.TimeDate, SnapshotNaming.TimeNone),
+            OneOf(AppSettings.Get("snapshots.organize"), "per-title", "per-title", "per-title-season", "flat"));
+
+        static string OneOf(string value, string fallback, params string[] allowed) =>
+            allowed.Contains(value.Trim().ToLowerInvariant()) ? value.Trim().ToLowerInvariant() : fallback;
     }
 
     /// <summary>
@@ -160,7 +167,7 @@ public static class SnapshotCapture
 
         var info = new SnapshotMomentInfo(source.Title, source.Year, source.Season, source.Episode,
             source.PositionSec, source.Dialogue, source.SourcePath, takenAt);
-        int nextNumber = ImagesIn(folder).Count + 1;
+        int nextNumber = SnapshotNaming.NextNumber(ImagesIn(folder).Select(Path.GetFileName)!);
         var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info, nextNumber, settings.TimeFormat);
         var target = SnapshotNaming.UniquePath(folder, baseName, settings.Extension);
 
@@ -236,8 +243,8 @@ public static class SnapshotCapture
         var info = new SnapshotMomentInfo(source.Title, source.Year, source.Season, source.Episode,
             source.PositionSec, source.Dialogue, source.SourcePath, takenAt);
         var folder = Path.GetDirectoryName(found)!;
-        // Numbered naming counts the pictures already there, exactly as the main path does.
-        var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info, imagesBefore + 1, settings.TimeFormat);
+        var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info,
+            SnapshotNaming.NextNumber(ImagesIn(folder).Select(Path.GetFileName)!), settings.TimeFormat);
         var target = SnapshotNaming.UniquePath(folder, baseName, Path.GetExtension(found));
         return RenameToMomentName(found, target);
     }

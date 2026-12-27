@@ -366,8 +366,36 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     void OnMenuClose(object sender, RoutedEventArgs e) => Close();
 
-    /// <summary>The top bar sections, left to right. One list, so a new section is added in exactly one place.</summary>
-    RadioButton[] NavPills => new[] { NavHome, NavDiscover, NavMovies, NavShows, NavResume, NavUnwatched, NavPlaylists, NavSnapshots };
+    /// <summary>
+    /// The top bar sections in their current left-to-right order, which follows Customise Home
+    /// (see <see cref="HomeLayout.NavOrder"/>). Read from the row itself, so keyboard traversal,
+    /// the hover preview and the icon-only fit all agree with what is on screen.
+    /// </summary>
+    RadioButton[] NavPills => NavRow.Children.OfType<RadioButton>().ToArray();
+
+    /// <summary>
+    /// Puts the header pills in the order the saved Home layout gives them, live, so moving a row in
+    /// Customise Home moves its section in the header at once. The checked pill and keyboard focus
+    /// survive the move; hiding a Home row never removes its pill.
+    /// </summary>
+    void ArrangeNav()
+    {
+        var pills = new Dictionary<string, RadioButton>
+        {
+            ["home"] = NavHome, ["discover"] = NavDiscover, ["movies"] = NavMovies, ["shows"] = NavShows,
+            ["resume"] = NavResume, ["unwatched"] = NavUnwatched, ["playlists"] = NavPlaylists, ["snapshots"] = NavSnapshots,
+        };
+        var desired = HomeLayout.NavOrder(AppSettings.Get("interface.homeRows")).Select(id => pills[id]).ToList();
+        if (NavPills.SequenceEqual(desired)) return;
+
+        var focused = NavPills.FirstOrDefault(r => r.IsKeyboardFocused);
+        var checkedPill = NavPills.FirstOrDefault(r => r.IsChecked == true);
+        NavRow.Children.Clear();
+        foreach (var pill in desired) NavRow.Children.Add(pill);
+        if (checkedPill != null) checkedPill.IsChecked = true;
+        focused?.Focus();
+        UpdateNavPreview();
+    }
 
     readonly Dictionary<RadioButton, string> _navLabels = new();
 
@@ -903,7 +931,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Billboard.InfoRequested += en => { SaveHomePosition(); _homeReturnControl = Billboard.SecondaryButton; ShowDetails(en.Key); };
         SizeChanged += (_, _) => FitTopBar();
         Loaded += (_, _) => ApplyTranslucency();
-        Loaded += (_, _) => FitTopBar();
+        Loaded += (_, _) => { ArrangeNav(); FitTopBar(); };
         _mouse = new MouseForwarder(Stage, () => _mpv, () => _fs.On);
         Db.Init();
         // Test seam: lets the end-to-end tour start with a library folder without driving the folder picker.
@@ -3024,14 +3052,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         HomeSnapshots.Visibility = moments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var moment in moments)
         {
-            var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
-                onOpen: () => { SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(moment.Id); },
-                onPlay: () => PlayFromSnapshot(moment),
-                onFavorite: () =>
-                {
-                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
-                    FillHomeSnapshots();
-                });
+            var current = moment;
+            Border? tile = null;
+            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+                onOpen: () => { SnapshotsPage.ResetHover(tile); SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.OpenMoment(current.Id); },
+                onPlay: () => PlayFromSnapshot(current),
+                onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); });
             tile.Margin = new Thickness(0, 0, 10, 0);
             HomeSnapshotTiles.Children.Add(tile);
         }
@@ -3140,6 +3166,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>Puts Home's rows in the order the user chose and leaves out the hidden ones (Customise Home, issue #15).</summary>
     void ArrangeHome()
     {
+        ArrangeNav();   // the header sections follow the same order, live
         var shelves = new Dictionary<string, FrameworkElement>
         {
             ["favourites"] = ShelfFavourites, ["collections"] = ShelfCollections, ["recent"] = ShelfRecent, ["filmgenres"] = ShelfFilmGenres,
@@ -4293,6 +4320,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             try
             {
                 var m = _mpv = new Mpv(host.Hwnd, AppContext.BaseDirectory, AppSettings.MpvExtra());
+                BindSnapshotKeys(m);
                 _dualSatisfied = false;
                 host.PassInputThrough();
                 // mpv quit (q / window gone) -> back to where we were. Ignore a stale instance's late shutdown.
@@ -4309,6 +4337,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-dual": SaveDualChoice(m, path, a); break;
                         case "lumina-dual-swap": SaveDualPairFromActual(m, path); ApplySubBidiAsync(m); break;
                         case "lumina-dual-state": OnDualState(m, path); break;
+                        case "lumina-sub-add-second": AddExternalSecondSubtitle(m, path); break;
                         case "lumina-tracks-changed": if (!_dualSatisfied) ApplyDualSubtitles(m, path); break;
                         case "lumina-sub-text": if (a.Length > 1) SampleSubBidiAsync(m, a[1]); break;
                         case "lumina-miniplayer": ToggleMiniplayer(); break;
@@ -4635,6 +4664,63 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ApplySubBidiAsync(m);
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { Lumina.Diagnostics.Log.Error("Could not remember the second subtitle", e); }
+    }
+
+    /// <summary>
+    /// Add external file as second: file picker, then the file joins as the secondary track only.
+    /// sub-add with auto never replaces a selected primary; the new track is found by its file
+    /// name and put in the secondary slot, and the pair is remembered for this video.
+    /// </summary>
+    void AddExternalSecondSubtitle(Mpv m, string path)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Add external subtitle as second track",
+            Filter = "Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.smi;*.ttml;*.dfxp;*.sbv|All files|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog(this) != true || !File.Exists(dlg.FileName)) return;
+        try
+        {
+            int? primary = TrackId(m, "sid");
+            var existing = ReadSubTracks(m).FirstOrDefault(t =>
+                string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                m.SubAddAuto(dlg.FileName);
+                for (int i = 0; i < 20 && existing == null; i++)
+                {
+                    System.Threading.Thread.Sleep(50);
+                    existing = ReadSubTracks(m).FirstOrDefault(t =>
+                        string.Equals(t.ExternalFile, dlg.FileName, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            if (existing == null)
+            {
+                ShowGlobalToast("That subtitle file could not be added.", 3500);
+                return;
+            }
+            if (existing.Id == primary)
+            {
+                ShowGlobalToast("That file is already the main subtitle.", 3500);
+                return;
+            }
+            _dualSuppressSaveUntil = DateTime.UtcNow.AddMilliseconds(600);
+            m.Set("secondary-sid", existing.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            m.Set("secondary-sub-visibility", "yes");
+            if (TrackId(m, "sid") != primary && primary is { } p)
+                m.Set("sid", p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            AppSettings.Set("subtitles.dual", "true");
+            DualSubtitleStore.SavePair(path, CurrentDualPair(m));
+            _dualSatisfied = TrackId(m, "secondary-sid") == existing.Id;
+            ApplySubBidiAsync(m);
+            ShowGlobalToast("Second subtitle added: " + Path.GetFileName(dlg.FileName), 3000);
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            Lumina.Diagnostics.Log.Error("Could not add the second subtitle file", e);
+            ShowGlobalToast("That subtitle file could not be added.", 3500);
+        }
     }
 
     void SaveDualPairFromActual(Mpv m, string path)
@@ -5122,6 +5208,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     void TakeSnapshot(Mpv m, string path, MediaItem? item)
     {
+        Lumina.Diagnostics.Log.Info("Snapshot requested through the host capture.");
         double Num(string prop) => double.TryParse(m.Get(prop), System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
         bool isStream = path.Contains("://");
@@ -5252,14 +5339,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         DSnapshotsBlock.Visibility = moments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var moment in moments)
         {
-            var tile = SnapshotsPage.CreateTile(moment, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
-                onOpen: () => { _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
-                onPlay: () => PlayFromSnapshot(moment),
-                onFavorite: () =>
-                {
-                    Db.SetSnapshotFavorite(moment.Id, !moment.Favorite);
-                    FillDetailsSnapshots(en);
-                });
+            var current = moment;
+            Border? tile = null;
+            tile = SnapshotsPage.CreateTile(current, Math.Clamp(moment.Aspect, 0.5, 3.2) * 150, 150,
+                onOpen: () => { SnapshotsPage.ResetHover(tile); _detailsKey = null; SetNav("snapshots"); ShowPage(Page.Snapshots); SnapshotsPage.Open(en.Title); },
+                onPlay: () => PlayFromSnapshot(current),
+                onFavorite: () => { Db.SetSnapshotFavorite(current.Id, !current.Favorite); current = current with { Favorite = !current.Favorite }; SnapshotsPage.Refresh(); FillHomeSnapshots(); });
             tile.Margin = new Thickness(0, 0, 10, 0);
             DSnapshots.Children.Add(tile);
         }
@@ -5999,7 +6084,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 _settings?.Refresh("interface.homeRows");
                 RefreshHome();
             },
-            note: "Rows with nothing in them stay out of the way on their own, for example Favourites before you star a title.");
+            note: "Rows with nothing in them stay out of the way on their own, for example Favourites before you star a title. Movies, TV shows, Snapshots and Unwatched also follow this order in the top bar; hiding a row here does not hide its section there.");
     }
 
     /// <summary>
@@ -6457,6 +6542,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _settings?.Reload();
     }
 
+    /// <summary>
+    /// Every screenshot key routes to the host capture, bound directly on the running player so it
+    /// holds even if input.conf loading ever fails: Ctrl+S used to fall through to mpv's own
+    /// screenshot and leave an anonymous, unrecorded mpv-shot file.
+    /// </summary>
+    void BindSnapshotKeys(Mpv m)
+    {
+        try
+        {
+            foreach (var k in Shortcuts.SnapshotHostKeys(KeyOverrides()))
+                m.Command("keybind", k, "script-message lumina-snapshot");
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+    }
+
     /// <summary>Rebind the running player at once so the change does not wait for the next video.</summary>
     void ApplyKeysLive(IReadOnlyDictionary<string, string> previous, IReadOnlyDictionary<string, string> now)
     {
@@ -6468,6 +6568,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             foreach (var a in Shortcuts.Actions) foreach (var k in Shortcuts.KeysFor(a, now)) m.Command("keybind", k, a.Command.Contains("lumina-skip") ? "repeatable " + a.Command : a.Command);
             foreach (var a in Shortcuts.Actions.Where(a => now.ContainsKey(a.Id)))                                         // defaults a custom key left behind
                 foreach (var d in a.DefaultKeys) if (!live.Contains(d)) m.Command("keybind", d, "ignore");
+            BindSnapshotKeys(m);   // Ctrl+s and Alt+s stay host snapshots unless another action took them
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }

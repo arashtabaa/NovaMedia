@@ -78,6 +78,16 @@ public static class DualSubtitles
         return null;
     }
 
+    /// <summary>Every track the Second Track list offers: embedded and external text tracks,
+    /// except the current primary. Image tracks cannot sit above the main subtitle.</summary>
+    public static List<SubTrackChoice> SecondaryCandidates(IReadOnlyList<SubTrackChoice> tracks, int? primaryId) =>
+        tracks.Where(t => t.Id != primaryId && !EmbeddedSubtitles.IsImageCodec(t.Codec)).ToList();
+
+    /// <summary>With no candidate (the common one-track file), the panel must say how a second
+    /// track can exist at all instead of showing a bare Off.</summary>
+    public static bool NeedsExternalHint(IReadOnlyList<SubTrackChoice> tracks, int? primaryId) =>
+        SecondaryCandidates(tracks, primaryId).Count == 0;
+
     /// <summary>The secondary track to restore: text tracks only, never the primary track itself.</summary>
     public static int? ChooseSecondary(IReadOnlyList<SubTrackChoice> tracks, int? primaryId, SubTrackChoice? remembered) =>
         Choose(tracks, primaryId, remembered, textOnly: true);

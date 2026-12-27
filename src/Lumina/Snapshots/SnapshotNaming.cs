@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Lumina.Snapshots;
 
@@ -48,7 +49,8 @@ public static class SnapshotNaming
     /// </summary>
     public static string SceneTime(double sec, string format = TimeDash, DateTime? takenAt = null)
     {
-        var t = TimeSpan.FromSeconds(Math.Max(0, sec));
+        if (!double.IsFinite(sec) || sec < 0) sec = 0;
+        var t = TimeSpan.FromSeconds(Math.Min(sec, 999 * 3600));
         int h = (int)t.TotalHours;
         return format switch
         {
@@ -66,22 +68,41 @@ public static class SnapshotNaming
     {
         var title = string.IsNullOrWhiteSpace(info.Title) ? "Snapshot" : info.Title.Trim();
         if (info.Season is { } s && info.Episode is { } e) return $"{title} - S{s:00}E{e:00}";
+        if (info.Season is { } onlySeason) return $"{title} - S{onlySeason:00}";
+        if (info.Episode is { } onlyEpisode) return $"{title} - E{onlyEpisode:00}";
         return info.Year is { } y ? $"{title} ({y})" : title;
     }
 
     /// <summary>The base name (no folder, no extension) for one moment under the chosen style.</summary>
     public static string BuildBaseName(string style, string? template, SnapshotMomentInfo info, int nextNumber = 1, string timeFormat = TimeDateLetters)
     {
+        string Join(params string?[] parts) => string.Join(" - ", parts.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!.Trim()));
         var raw = style switch
         {
-            StyleTitleDate => $"{TitlePart(info)} - {info.TakenAt:yyyy-MM-dd HH-mm-ss}",
-            StyleFileTime => $"{Path.GetFileNameWithoutExtension(info.SourcePath ?? "")} - {SceneTime(info.PositionSec, timeFormat, info.TakenAt)}",
+            StyleTitleDate => Join(TitlePart(info), info.TakenAt.ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture)),
+            StyleFileTime => Join(
+                Path.GetFileNameWithoutExtension(info.SourcePath ?? "") is { Length: > 0 } file ? file : TitlePart(info),
+                SceneTime(info.PositionSec, timeFormat, info.TakenAt)),
             StyleNumbered => $"Snapshot {Math.Max(1, nextNumber):0000}",
             StyleCustom => ApplyTemplate(template, info, timeFormat),
-            _ => $"{TitlePart(info)} - {SceneTime(info.PositionSec, timeFormat, info.TakenAt)}",
+            _ => Join(TitlePart(info), SceneTime(info.PositionSec, timeFormat, info.TakenAt)),
         };
-        var clean = Sanitize(raw);
-        return clean.Length > 0 ? clean : "Snapshot - " + SceneTime(info.PositionSec, timeFormat == TimeNone ? TimeDash : timeFormat, info.TakenAt);
+        var clean = Sanitize(raw, 1000);
+        if (clean.Length == 0)
+            clean = Join("Snapshot", SceneTime(info.PositionSec, timeFormat, info.TakenAt));
+        if (clean.Length <= MaxBaseLength) return clean;
+        // A long title or dialogue must not push the scene time off the end: keep the last
+        // separator segment (the time or date) whole and shorten what came before it.
+        int cut = clean.LastIndexOf(" - ", StringComparison.Ordinal);
+        // Date plus time is two segments; keep both when they fit the suffix budget.
+        int earlier = cut > 0 ? clean.LastIndexOf(" - ", cut - 1, StringComparison.Ordinal) : -1;
+        if (earlier > 0 && clean.Length - earlier <= 42) cut = earlier;
+        if (cut > 0 && clean.Length - cut <= 42)
+        {
+            var suffix = clean[cut..];
+            return Sanitize(clean[..cut], MaxBaseLength - suffix.Length) + suffix;
+        }
+        return Sanitize(clean);
     }
 
     /// <summary>
@@ -92,17 +113,27 @@ public static class SnapshotNaming
     {
         if (string.IsNullOrWhiteSpace(template)) template = "{title} - {time}";
         var dialogue = info.Dialogue?.Trim() ?? "";
-        if (dialogue.Length > 60) dialogue = dialogue[..60].TrimEnd();
-        var s = template
-            .Replace("{title}", info.Title?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)
-            .Replace("{year}", info.Year?.ToString(CultureInfo.InvariantCulture) ?? "", StringComparison.OrdinalIgnoreCase)
-            .Replace("{season}", info.Season is { } se ? $"S{se:00}" : "", StringComparison.OrdinalIgnoreCase)
-            .Replace("{episode}", info.Episode is { } ep ? $"E{ep:00}" : "", StringComparison.OrdinalIgnoreCase)
-            .Replace("{time}", SceneTime(info.PositionSec, timeFormat, info.TakenAt), StringComparison.OrdinalIgnoreCase)
-            .Replace("{date}", info.TakenAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
-            .Replace("{dialogue}", dialogue, StringComparison.OrdinalIgnoreCase);
-        // Tidy what empty tokens left: "Title () - " and "Title -  - 01-00-00" read as mistakes.
-        s = s.Replace("()", " ");
+        if (dialogue.Length > 60)
+        {
+            dialogue = dialogue[..60];
+            if (char.IsHighSurrogate(dialogue[^1])) dialogue = dialogue[..^1];
+            dialogue = dialogue.TrimEnd();
+        }
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["title"] = info.Title?.Trim() ?? "",
+            ["year"] = info.Year?.ToString(CultureInfo.InvariantCulture) ?? "",
+            ["season"] = info.Season is { } se ? $"S{se:00}" : "",
+            ["episode"] = info.Episode is { } ep ? $"E{ep:00}" : "",
+            ["time"] = SceneTime(info.PositionSec, timeFormat, info.TakenAt),
+            ["date"] = info.TakenAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["dialogue"] = dialogue,
+        };
+        // One pass: a title or dialogue line that itself contains {time} stays literal.
+        var s = Regex.Replace(template, @"\{(title|year|season|episode|time|date|dialogue)\}",
+            m => values[m.Groups[1].Value], RegexOptions.IgnoreCase);
+        // Tidy what empty tokens left: "Title () - ", "Title []" and "Title -  - 01-00-00" read as mistakes.
+        s = s.Replace("()", " ").Replace("[]", " ").Replace("{}", " ");
         while (s.Contains("- -")) s = s.Replace("- -", "-");
         while (s.Contains("  ")) s = s.Replace("  ", " ");
         return s.Trim(' ', '-', '_', '.');
@@ -124,10 +155,18 @@ public static class SnapshotNaming
         }
         var s = sb.ToString();
         while (s.Contains("  ")) s = s.Replace("  ", " ");
-        s = s.Trim().TrimEnd('.', ' ', '-');
-        if (s.Length > maxLength) s = s[..maxLength].TrimEnd('.', ' ', '-');
+        s = s.Trim().Trim('.', ' ', '-', '_');
+        if (s.Length > maxLength)
+        {
+            s = s[..maxLength];
+            if (char.IsHighSurrogate(s[^1])) s = s[..^1];
+            s = s.TrimEnd('.', ' ', '-', '_');
+        }
+        // Reserved device names stay reserved with an extension too: CON.txt is still CON.
+        var stem = s.Split('.')[0].TrimEnd('.', ' ').ToUpperInvariant()
+            .Replace('¹', '1').Replace('²', '2').Replace('³', '3');
         var reserved = new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
-        if (reserved.Contains(s.ToUpperInvariant())) s += " snapshot";
+        if (reserved.Contains(stem)) s += " snapshot";
         return s;
     }
 
@@ -156,12 +195,34 @@ public static class SnapshotNaming
     public static string UniquePath(string folder, string baseName, string extension, Func<string, bool>? exists = null)
     {
         exists ??= File.Exists;
+        if (extension.Length > 0 && !extension.StartsWith(".")) extension = "." + extension;
+        baseName = Sanitize(baseName);
+        if (baseName.Length == 0) baseName = "Snapshot";
         var first = Path.Combine(folder, baseName + extension);
         if (!exists(first)) return first;
         for (int n = 2; ; n++)
         {
-            var candidate = Path.Combine(folder, $"{baseName} ({n}){extension}");
+            var suffix = $" ({n})";
+            var stem = baseName.Length + suffix.Length > MaxBaseLength
+                ? Sanitize(baseName, MaxBaseLength - suffix.Length) : baseName;
+            var candidate = Path.Combine(folder, stem + suffix + extension);
             if (!exists(candidate)) return candidate;
         }
+    }
+
+    /// <summary>Next Snapshot NNNN number: one past the highest already there, so deletions
+    /// and unrelated pictures never make numbered naming reuse or skip backwards.</summary>
+    public static int NextNumber(IEnumerable<string> existingFileNames)
+    {
+        int highest = 0, count = 0;
+        foreach (var name in existingFileNames)
+        {
+            count++;
+            var stem = Path.GetFileNameWithoutExtension(name);
+            if (stem.StartsWith("Snapshot ", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(stem["Snapshot ".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out int n))
+                highest = Math.Max(highest, n);
+        }
+        return highest > 0 ? highest + 1 : count + 1;
     }
 }

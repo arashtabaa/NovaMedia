@@ -92,6 +92,65 @@ public class SnapshotNamingTests
     }
 
     [Fact]
+    public void NamingEdgesNeverProduceABrokenName()
+    {
+        // Missing pieces: no year, season only, episode only, no source file, no time.
+        Assert.Equal("Dune Part Two - 01-24-10", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, Movie(year: null), 1, SnapshotNaming.TimeDash));
+        var seasonOnly = new SnapshotMomentInfo("Severance", 2022, 2, null, 60, null, null, new DateTime(2026, 12, 27));
+        Assert.Equal("Severance - S02 - 00-01-00", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, seasonOnly, 1, SnapshotNaming.TimeDash));
+        var episodeOnly = seasonOnly with { Season = null, Episode = 4 };
+        Assert.Equal("Severance - E04 - 00-01-00", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, episodeOnly, 1, SnapshotNaming.TimeDash));
+        var noSource = Movie() with { SourcePath = null };
+        Assert.Equal("Dune Part Two (2024)", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleFileTime, null, noSource, 1, SnapshotNaming.TimeNone));
+        // A position mpv has not settled yet must not throw or write NaN into a name.
+        Assert.Equal("00-00-00", SnapshotNaming.SceneTime(double.NaN, SnapshotNaming.TimeDash));
+        Assert.Equal("00-00-00", SnapshotNaming.SceneTime(-5, SnapshotNaming.TimeDash));
+        // Reserved names stay reserved with an extension; leading separators are tidied.
+        Assert.Equal("CON.txt snapshot", SnapshotNaming.Sanitize("CON.txt"));
+        Assert.Equal("name", SnapshotNaming.Sanitize("- .name"));
+        // Long titles keep the scene time whole instead of truncating it away.
+        var longName = SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null,
+            Movie(new string('x', 200), null, 5050));
+        Assert.True(longName.Length <= SnapshotNaming.MaxBaseLength);
+        Assert.EndsWith("2026-12-27 - 1h24m10s", longName);
+        // Collision suffix still fits the cap.
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { @"C:\Pics\" + new string('y', 120) + ".jpg" };
+        var unique = SnapshotNaming.UniquePath(@"C:\Pics", new string('y', 120), ".jpg", taken.Contains);
+        Assert.True(Path.GetFileNameWithoutExtension(unique).Length <= SnapshotNaming.MaxBaseLength);
+        Assert.EndsWith(" (2).jpg", unique);
+        // Numbered naming continues past the highest existing number.
+        Assert.Equal(8, SnapshotNaming.NextNumber(new[] { "Snapshot 0007.jpg", "Dune.jpg" }));
+        Assert.Equal(3, SnapshotNaming.NextNumber(new[] { "a.jpg", "b.jpg" }));
+    }
+
+    [Fact]
+    public void CustomTemplateTokensAndPersianDialogue()
+    {
+        var info = Episode() with { Dialogue = "سلام دنیا: این یک خط است؟" };
+        Assert.Equal("Severance 2022 S02 E04 2026-12-27 سلام دنیا این یک خط است؟",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleCustom,
+                "{title} {year} {season} {episode} {date} {dialogue}", info));
+        // Missing year and dialogue leave no empty brackets behind.
+        var bare = Movie(year: null) with { Dialogue = null };
+        Assert.Equal("Dune Part Two", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} [{year}] - {dialogue}", bare));
+        // A title containing a token stays literal; tokens are not expanded twice.
+        var tricky = Movie("{time} {dialogue}", null, 60) with { Dialogue = "hello" };
+        Assert.Equal("{time} {dialogue} - hello", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} - {dialogue}", tricky));
+        // Unknown tokens are left as typed, and an empty template falls back to the default.
+        Assert.Equal("Dune Part Two {foo}", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} {foo}", Movie(year: null)));
+        Assert.Equal("Dune Part Two - 2026-12-27 - 1h24m10s", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "  ", Movie()));
+    }
+
+    [Fact]
     public void FolderPerTitleAndSeason()
     {
         Assert.Equal(@"C:\Pics", SnapshotNaming.FolderFor(@"C:\Pics", "flat", "Dune Part Two", 2024, null));
@@ -346,8 +405,13 @@ public class SnapshotGalleryLogicTests
     public void FavoritesAndHiddenAreRespected()
     {
         var moments = new[] { M(1, "A", fav: true), M(2, "B"), M(3, "C", fav: true) };
-        Assert.Equal(2, SnapshotGalleryLogic.Filter(moments, null, true).Count);
+        Assert.Equal(new long[] { 1, 3 }, SnapshotGalleryLogic.Filter(moments, null, true).Select(m => m.Id));
         Assert.Single(SnapshotGalleryLogic.Filter(moments, null, true, m => m.Id == 3));
+        // Toggling inside the large view replaces the moment; the filter follows at once, both ways.
+        var toggled = moments.Select(m => m.Id == 2 ? m with { Favorite = true } : m).ToArray();
+        Assert.Equal(new long[] { 1, 2, 3 }, SnapshotGalleryLogic.Filter(toggled, null, true).Select(m => m.Id));
+        var untoggled = toggled.Select(m => m.Id == 1 ? m with { Favorite = false } : m).ToArray();
+        Assert.Equal(new long[] { 2, 3 }, SnapshotGalleryLogic.Filter(untoggled, null, true).Select(m => m.Id));
     }
 
     [Fact]
@@ -363,6 +427,17 @@ public class SnapshotGalleryLogicTests
         Assert.Equal("Severance", groups[0].Title);
         Assert.Equal(new long[] { 2, 1 }, groups[0].Moments.Select(m => m.Id));
         Assert.Equal("Imported snapshots", groups[1].Title);
+    }
+
+    [Fact]
+    public void GroupingDefaultsToByTitleAndRemembersAllMoments()
+    {
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(null));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(""));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault("by-title"));
+        Assert.Equal("all", SnapshotGalleryLogic.GroupingDefault("all"));
+        Assert.Equal("Harry Potter  ·  1 moment", SnapshotGalleryLogic.GroupHeading("Harry Potter", 1));
+        Assert.Equal("Imported snapshots  ·  5 moments", SnapshotGalleryLogic.GroupHeading("Imported snapshots", 5));
     }
 
     [Fact]
