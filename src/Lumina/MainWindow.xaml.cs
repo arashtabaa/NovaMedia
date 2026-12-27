@@ -1002,6 +1002,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             // A real click outside the field and the keyboard closes the keyboard; a hover does not.
             if (KeyPadHost.Visibility == Visibility.Visible && !InSearchArea(e.OriginalSource)) HideKeyboard();
         };
+        PreviewMouseMove += OnPendingWindowDragMove;
+        PreviewMouseLeftButtonUp += (_, _) => CancelPendingWindowDrag();
         PreviewMouseMove += (_, e) =>
         {
             var pos = e.GetPosition(this);
@@ -7723,25 +7725,67 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         else { Wpf.Ui.Controls.WindowBackdrop.RemoveBackdrop(this); SetResourceReference(BackgroundProperty, "Lumina.Brush.Bg"); }
     }
 
+    // A maximized window waiting to see whether this press becomes a drag. Restoring on the
+    // press itself broke plain clicks and double-click-to-restore on the top bar.
+    Point? _pendingDragStart;
+    double _pendingDragFraction;
+    double _pendingDragGrabY;
+
+    void CancelPendingWindowDrag()
+    {
+        _pendingDragStart = null;
+        if (Mouse.Captured == this) ReleaseMouseCapture();
+    }
+
+    void OnPendingWindowDragMove(object sender, MouseEventArgs e)
+    {
+        if (_pendingDragStart is not { } start) return;
+        if (e.LeftButton != MouseButtonState.Pressed || WindowState != WindowState.Maximized || _fs.On)
+        {
+            CancelPendingWindowDrag();
+            return;
+        }
+        var pos = e.GetPosition(this);
+        if (!DragZone.PastDragThreshold(pos.X - start.X, pos.Y - start.Y,
+                SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance))
+            return;
+        var fraction = _pendingDragFraction;
+        var grabY = _pendingDragGrabY;
+        CancelPendingWindowDrag();
+        // PointToScreen is physical pixels, Left and Top are device-independent: convert, or a
+        // scaled display throws the restored window away from the cursor.
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var cursor = DragZone.PhysicalToDip(PointToScreen(pos), dpi.DpiScaleX, dpi.DpiScaleY);
+        WindowState = WindowState.Normal;
+        var origin = DragZone.RestoredOrigin(cursor, RestoreBounds.Width, fraction, grabY);
+        Left = origin.X;
+        Top = origin.Y;
+        try { DragMove(); }
+        catch (InvalidOperationException) { /* the button was released before the drag began */ }
+    }
+
     void OnDragStrip(object sender, MouseButtonEventArgs e)
     {
         if (_fs.On) return;   // a fullscreen window does not drag
         if (!DragZone.IsEmptyArea(e.OriginalSource as DependencyObject)) return;   // nav pills and buttons keep their clicks
         if (e.ClickCount == 2 && ResizeMode != ResizeMode.NoResize)
         {
+            CancelPendingWindowDrag();
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
             return;
         }
         if (e.ButtonState != MouseButtonState.Pressed) return;
         if (WindowState == WindowState.Maximized)
         {
-            // DragMove does nothing on a maximized window, which reads as "the window cannot be moved".
-            // Restore it under the cursor first, keeping the cursor at the same fraction of the width.
-            var cursor = PointToScreen(e.GetPosition(this));
-            double fraction = ActualWidth > 0 ? e.GetPosition(this).X / ActualWidth : 0.5;
-            WindowState = WindowState.Normal;
-            Left = cursor.X - RestoreBounds.Width * fraction;
-            Top = cursor.Y - 12;
+            // DragMove does nothing on a maximized window, which reads as "the window cannot be
+            // moved". Arm the restore, but only once the pointer actually drags: a click stays
+            // a click and a double-click still restores in place.
+            var pos = e.GetPosition(this);
+            _pendingDragStart = pos;
+            _pendingDragFraction = ActualWidth > 0 ? pos.X / ActualWidth : 0.5;
+            _pendingDragGrabY = pos.Y;
+            CaptureMouse();
+            return;
         }
         try { DragMove(); }
         catch (InvalidOperationException) { /* the button was released before the drag began */ }
@@ -7791,14 +7835,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _queue.Clear(); // the user left the player: the queue was for this viewing
         // Cover the airspace gap: the mpv hwnd dies in StopPlayback and the page paints after,
-        // which used to flash white for a frame. The cover is the app background, so Back stays dark.
+        // which used to flash white for a frame. The cover is the app background, so Back stays
+        // dark. It hides in finally, so a failure mid-teardown cannot leave it up forever.
         TransitionCover.Visibility = Visibility.Visible;
-        StopPlayback();
-        Refresh();
-        // Back to the page playback started from, with fresh progress and watched marks.
-        if (_detailsKey != null) ShowDetails(_detailsKey);
-        else ShowPage(_pageBeforePlay, animate: false);
-        Dispatcher.BeginInvoke(() => TransitionCover.Visibility = Visibility.Collapsed,
-            System.Windows.Threading.DispatcherPriority.Render);
+        try
+        {
+            StopPlayback();
+            Refresh();
+            // Back to the page playback started from, with fresh progress and watched marks.
+            if (_detailsKey != null) ShowDetails(_detailsKey);
+            else ShowPage(_pageBeforePlay, animate: false);
+            if (_pageBeforePlay == Page.Snapshots && _detailsKey == null) SnapshotsPage.Refresh();
+            FillHomeSnapshots();
+        }
+        finally
+        {
+            Dispatcher.BeginInvoke(() => TransitionCover.Visibility = Visibility.Collapsed,
+                System.Windows.Threading.DispatcherPriority.Render);
+        }
     }
 }
