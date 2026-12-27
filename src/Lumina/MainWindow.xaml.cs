@@ -1297,7 +1297,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 ["correct-downscaling"] = "no",
                 ["sigmoid-upscaling"] = "no",
                 ["cache"] = "yes",
-                ["background-color"] = "#000000",
+                ["background-color"] = Lumina.Themes.ThemeManager.CurrentBackgroundHex,
                 ["volume"] = "100",
                 ["ytdl"] = "no",
             };
@@ -4314,7 +4314,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var loadUrl = _streamLoadUrl; _streamLoadUrl = null;
         bool wasPlaying = Stage.Visibility == Visibility.Visible;
         if (!wasPlaying) _pageBeforePlay = _page;
-        int transition = ShowTransitionCover();
+        _transitionSeq++;   // a deferred Back teardown must not touch this playback
         StopPlayback();
         var host = new MpvHost();
         Stage.Child = host;
@@ -4390,7 +4390,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-exit-fullscreen": Stop(); break;   // Esc: return directly to the previous page without leaving fullscreen
                     }
                 });
-                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); HideTransitionCoverAfterRender(transition); } });
+                m.FileLoaded += () => Dispatcher.BeginInvoke(() => { SendTitle(m, path, item); _ = OnFileLoaded(m, path); if (_mpv == m) { StartThumbnails(m, path); PushBookmarks(m, path); PushSegments(m, path, item); PushSleepState(m); StartMirror(); _recordingPath = null; PushMiniState(m); ApplySubStyle(m, path); ApplyDualSubtitles(m, path); } });
                 m.EndFile += (reason, error) => { if (reason == 4) Dispatcher.BeginInvoke(() => PlaybackFailed(m, path, error)); };
                 // Resume unless it was watched through or barely started.
                 var start = opts?.StartSeconds ?? (item is { Watched: false, Position: > 5 } && AppSettings.Get("playback.resume") == "always" ? item.Position : 0);
@@ -4411,6 +4411,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 // and then jumps fullscreen. With the setting off, nothing resizes at all.
                 if (Fullscreen.ShouldEnterForPlayback(opts?.Fullscreen == true,
                         AppSettings.Bool("video.fullscreenStart"), _fs.On, wasPlaying)) _fs.Enter();
+                try { m.Set("background-color", Lumina.Themes.ThemeManager.CurrentBackgroundHex); } catch { }
                 _mpv.Load(loadUrl ?? path, start);
                 if (m.BadOptions.Count > 0) m.ShowText("Ignored bad mpv option: " + string.Join(", ", m.BadOptions), 5000);
                 if (item != null)
@@ -7986,47 +7987,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     int _transitionSeq;
 
-    int ShowTransitionCover()
-    {
-        int seq = ++_transitionSeq;
-        TransitionCover.BeginAnimation(OpacityProperty, null);
-        TransitionCover.Opacity = 1;
-        TransitionCover.Visibility = Visibility.Visible;
-        return seq;
-    }
-
-    /// <summary>Hide the cover only after WPF has actually rendered what is under it, with a
-    /// short fade, so neither loading nor Back shows a raw layer for a frame.</summary>
-    void HideTransitionCoverAfterRender(int? seq = null)
-    {
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (seq is { } expected && expected != _transitionSeq) return;
-            if (!SystemParameters.ClientAreaAnimation)
-            {
-                TransitionCover.Visibility = Visibility.Collapsed;
-                return;
-            }
-            var fade = new System.Windows.Media.Animation.DoubleAnimation(1, 0,
-                new Duration(TimeSpan.FromMilliseconds(140)))
-            {
-                EasingFunction = new System.Windows.Media.Animation.QuadraticEase
-                    { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
-            };
-            fade.Completed += (_, _) =>
-            {
-                if (seq is { } expected && expected != _transitionSeq) return;
-                TransitionCover.Visibility = Visibility.Collapsed;
-                TransitionCover.Opacity = 1;
-            };
-            TransitionCover.BeginAnimation(OpacityProperty, fade);
-        }, System.Windows.Threading.DispatcherPriority.Render);
-    }
 
     void Stop()
     {
         _queue.Clear(); // the user left the player: the queue was for this viewing
-        int transition = ShowTransitionCover();
+        int transition = ++_transitionSeq;
         var stoppingMpv = _mpv;
         var stoppingChild = Stage.Child;
         try
@@ -8047,16 +8012,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             FillHomeSnapshots();
             UpdateLayout();
         }
-        catch
-        {
-            TransitionCover.Visibility = Visibility.Collapsed;
-            throw;
-        }
+        catch { throw; }
         Dispatcher.BeginInvoke(() =>
         {
             if (transition != _transitionSeq) return;   // a new playback already took over
             try { StopPlayback(exitFullscreen: false, expectedMpv: stoppingMpv, expectedChild: stoppingChild); }
-            finally { HideTransitionCoverAfterRender(transition); }
+            finally { }
         }, System.Windows.Threading.DispatcherPriority.Render);
     }
 }

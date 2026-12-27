@@ -1001,19 +1001,15 @@
         </Grid>
 
         <!-- mpv child HWND lives here while playing. It covers the top bar and the pages, and sits below the title bar so the caption buttons stay clickable. -->
-        <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="Black" Visibility="Collapsed" Panel.ZIndex="2" />
-        <!-- Dark themed cover for player transitions: shown before the stage changes and faded
-             only after the destination has rendered, so no raw white or black layer shows. -->
-        <Border x:Name="TransitionCover" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}"
-                Visibility="Collapsed" Panel.ZIndex="7" IsHitTestVisible="False" />
+        <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="2" />
         <!-- For screen readers: the controller's twin (see PlayerMirror). Invisible, never hit by the mouse, only present while a video plays. -->
         <Border x:Name="MirrorHost" Grid.Row="1" Grid.RowSpan="3" Panel.ZIndex="3" Opacity="0" IsHitTestVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Visibility="Collapsed" />
         <!-- Fullscreen online trailer theatre; lazily initialized only when a trailer is opened. -->
-        <Border x:Name="TrailerHost" Grid.Row="0" Grid.RowSpan="4" Background="Black" Visibility="Collapsed" Panel.ZIndex="10" />
+        <Border x:Name="TrailerHost" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="10" />
         <!-- Full-window startup intro overlay: plays intro.mp4 via bundled libmpv (zero WMP dependency), then smoothly fades black into Home with zero flash. -->
-        <Grid x:Name="IntroHost" Grid.Row="0" Grid.RowSpan="4" Background="Black" Visibility="Collapsed" Panel.ZIndex="20"
+        <Grid x:Name="IntroHost" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="20"
               Focusable="True" FocusVisualStyle="{x:Null}" MouseDown="OnIntroSkipClick">
-            <Border x:Name="IntroVideoHost" Background="Black" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <Border x:Name="IntroVideoHost" Background="{DynamicResource Lumina.Brush.Bg}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
         </Grid>
     </Grid>
 </ui:FluentWindow>
