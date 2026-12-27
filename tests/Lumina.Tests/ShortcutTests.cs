@@ -29,6 +29,36 @@ public class ShortcutTests
         }
     }
 
+    [Fact]
+    public void EveryMpvScreenshotKeyRoutesToTheHostSnapshot()
+    {
+        // Ctrl+S used to fall through to mpv's own screenshot: an anonymous mpv-shot file with no
+        // recorded scene. s, S, Ctrl+s and Alt+s are all mpv screenshot keys; all belong to the host.
+        var snapshot = Shortcuts.Find("snapshot")!;
+        Assert.Equal(new[] { "s", "S", "Ctrl+s", "Alt+s" }, snapshot.DefaultKeys);
+        Assert.Equal("script-message lumina-snapshot", snapshot.Command);
+        var conf = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "input.conf"));
+        foreach (var key in snapshot.DefaultKeys)
+            Assert.Contains(conf, l => l == key + " script-message lumina-snapshot");
+        Assert.DoesNotContain(conf, l => l.Contains(" screenshot") && !l.Contains("lumina-snapshot"));
+        Assert.Equal(snapshot.DefaultKeys, Shortcuts.SnapshotHostKeys(None));
+    }
+
+    [Fact]
+    public void SnapshotHostKeysFollowRebindingButKeepCtrlAndAltS()
+    {
+        var rebound = new Dictionary<string, string> { ["snapshot"] = "x" };
+        Assert.Equal(new[] { "x", "Ctrl+s", "Alt+s" }, Shortcuts.SnapshotHostKeys(rebound));
+        // A Ctrl+s the user gave to another action is theirs; it is not stolen back.
+        var taken = new Dictionary<string, string> { ["snapshot"] = "x", ["mute"] = "Ctrl+s" };
+        Assert.Equal(new[] { "x", "Alt+s" }, Shortcuts.SnapshotHostKeys(taken));
+        // Rebinding away frees the plain keys in the generated file, so mpv's screenshot stays unreachable.
+        var generated = Shortcuts.Generate(rebound);
+        Assert.Contains("s ignore", generated);
+        Assert.Contains("S ignore", generated);
+        Assert.Contains("x script-message lumina-snapshot", generated);
+    }
+
     [Theory]
     [InlineData("k", true)]
     [InlineData("K", true)]

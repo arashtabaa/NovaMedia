@@ -4317,6 +4317,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             try
             {
                 var m = _mpv = new Mpv(host.Hwnd, AppContext.BaseDirectory, AppSettings.MpvExtra());
+                BindSnapshotKeys(m);
                 _dualSatisfied = false;
                 host.PassInputThrough();
                 // mpv quit (q / window gone) -> back to where we were. Ignore a stale instance's late shutdown.
@@ -5146,6 +5147,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     void TakeSnapshot(Mpv m, string path, MediaItem? item)
     {
+        Lumina.Diagnostics.Log.Info("Snapshot requested through the host capture.");
         double Num(string prop) => double.TryParse(m.Get(prop), System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
         bool isStream = path.Contains("://");
@@ -6476,6 +6478,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _settings?.Reload();
     }
 
+    /// <summary>
+    /// Every screenshot key routes to the host capture, bound directly on the running player so it
+    /// holds even if input.conf loading ever fails: Ctrl+S used to fall through to mpv's own
+    /// screenshot and leave an anonymous, unrecorded mpv-shot file.
+    /// </summary>
+    void BindSnapshotKeys(Mpv m)
+    {
+        try
+        {
+            foreach (var k in Shortcuts.SnapshotHostKeys(KeyOverrides()))
+                m.Command("keybind", k, "script-message lumina-snapshot");
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+    }
+
     /// <summary>Rebind the running player at once so the change does not wait for the next video.</summary>
     void ApplyKeysLive(IReadOnlyDictionary<string, string> previous, IReadOnlyDictionary<string, string> now)
     {
@@ -6487,6 +6504,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             foreach (var a in Shortcuts.Actions) foreach (var k in Shortcuts.KeysFor(a, now)) m.Command("keybind", k, a.Command.Contains("lumina-skip") ? "repeatable " + a.Command : a.Command);
             foreach (var a in Shortcuts.Actions.Where(a => now.ContainsKey(a.Id)))                                         // defaults a custom key left behind
                 foreach (var d in a.DefaultKeys) if (!live.Contains(d)) m.Command("keybind", d, "ignore");
+            BindSnapshotKeys(m);   // Ctrl+s and Alt+s stay host snapshots unless another action took them
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
     }
