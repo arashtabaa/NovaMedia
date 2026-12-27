@@ -354,6 +354,11 @@ public static class SnapshotNaming
         var movie = new SnapshotMomentInfo("Dune Part Two", 2024, null, null, 5050, null,
             @"C:\Films\Dune.Part.Two.2024.mkv", taken);
         var missing = new List<string>();
+        // Some losses are invisible to round trip: a title-date capture timestamp parses
+        // exactly like a date plus scene time, so the style itself must declare the loss.
+        if (style == StyleTitleDate || timeFormat == TimeNone
+            || (style == StyleCustom && !(template ?? "").Contains("{time}", StringComparison.OrdinalIgnoreCase)))
+            missing.Add("the scene time");
         void Check(SnapshotMomentInfo info, bool isEpisode)
         {
             var name = BuildBaseName(style, template, info, 7, timeFormat);
