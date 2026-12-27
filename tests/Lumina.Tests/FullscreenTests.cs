@@ -104,6 +104,15 @@ public class FullscreenTests
     public void TitleStripOnlyForWindowedPlayback(bool stage, bool fullscreen, bool setting, bool expected) =>
         Assert.Equal(expected, Fullscreen.TitleStripVisible(stage, fullscreen, setting));
 
+    [Theory]
+    [InlineData(false, true, false, false, true)]    // from a page, setting on: fullscreen
+    [InlineData(false, false, false, false, false)]  // from a page, setting off: window stays its size
+    [InlineData(false, true, false, true, false)]    // next episode inside player: user state wins
+    [InlineData(true, false, false, true, true)]     // explicit request always enters
+    [InlineData(false, true, true, false, false)]    // already fullscreen: nothing to do
+    public void AutoFullscreenOnlyWhenStartingFromAPage(bool explicitFs, bool setting, bool already, bool wasPlaying, bool expected) =>
+        Assert.Equal(expected, Fullscreen.ShouldEnterForPlayback(explicitFs, setting, already, wasPlaying));
+
     [Fact]
     public void ChangedFiresOnEveryEnterAndExit()
     {

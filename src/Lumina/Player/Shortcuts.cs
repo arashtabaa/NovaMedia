@@ -29,9 +29,9 @@ public static class Shortcuts
         new("audiocycle", "Next audio track", "script-message lumina-cycle audio", new[] { "b", "SHARP" }),
         new("crop", "Next crop ratio", "script-message lumina-do crop", new[] { "c" }),
         new("aspect", "Next aspect ratio", "script-message lumina-do aspect", new[] { "a" }),
-        // s, S, Ctrl+s and Alt+s are mpv's own screenshot keys; every one routes to the host so a
-        // snapshot is always named and recorded, never an anonymous mpv-shot file.
-        new("snapshot", "Snapshot", "script-message lumina-snapshot", new[] { "s", "S", "Ctrl+s", "Alt+s" }),
+        // Exactly one visible snapshot shortcut. Ctrl+s is the default shown in Settings;
+        // mpv's other screenshot keys are ignored below, never hidden duplicates.
+        new("snapshot", "Take snapshot", "script-message lumina-snapshot", new[] { "Ctrl+s" }),
         new("slower", "Slower", "script-message lumina-speed -0.1", new[] { "[" }),
         new("faster", "Faster", "script-message lumina-speed 0.1", new[] { "]" }),
         new("speedreset", "Normal speed", "set speed 1", new[] { "BS" }),
@@ -92,20 +92,19 @@ public static class Shortcuts
     public static string[] KeysFor(ShortcutAction a, IReadOnlyDictionary<string, string> overrides) =>
         overrides.TryGetValue(a.Id, out var k) ? new[] { k } : a.DefaultKeys;
 
+    /// <summary>The one snapshot key in force: the Settings value, or Ctrl+s by default.</summary>
+    public static string[] SnapshotHostKeys(IReadOnlyDictionary<string, string> overrides) =>
+        KeysFor(ById["snapshot"], overrides);
+
     /// <summary>
-    /// The keys that must reach the host snapshot capture in a running player: the snapshot action's
-    /// current keys, plus Ctrl+s and Alt+s (mpv's screenshot keys) unless the user gave one of those
-    /// to another action. Bound with keybind at playback start so they hold even if input.conf
-    /// loading ever fails; a plain mpv screenshot must never be reachable.
+    /// mpv's other screenshot keys. They are ignored so plain s, Shift+S and Alt+s can never
+    /// take a snapshot or fall through to a raw mpv-shot, unless the user explicitly gave that
+    /// key to an action in Settings (including Take snapshot itself).
     /// </summary>
-    public static string[] SnapshotHostKeys(IReadOnlyDictionary<string, string> overrides)
-    {
-        var keys = KeysFor(ById["snapshot"], overrides).ToList();
-        foreach (var k in new[] { "Ctrl+s", "Alt+s" })
-            if (!keys.Any(x => Norm(x) == Norm(k)) && UsersOf(k, overrides, except: "snapshot").Count == 0)
-                keys.Add(k);
-        return keys.ToArray();
-    }
+    public static string[] SnapshotIgnoredKeys(IReadOnlyDictionary<string, string> overrides) =>
+        new[] { "s", "S", "Alt+s" }
+            .Where(k => Actions.All(a => !KeysFor(a, overrides).Any(x => Norm(x) == Norm(k))))
+            .ToArray();
 
     /// <summary>Every action that currently uses this key, other than <paramref name="except"/>.</summary>
     public static List<ShortcutAction> UsersOf(string key, IReadOnlyDictionary<string, string> overrides, string? except = null) =>

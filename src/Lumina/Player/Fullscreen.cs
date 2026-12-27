@@ -156,6 +156,15 @@ public sealed class Fullscreen(Window window, UIElement? chrome = null, bool cen
     public static bool TitleStripVisible(bool stageVisible, bool fullscreen, bool showFileName) =>
         stageVisible && !fullscreen && showFileName;
 
+    /// <summary>
+    /// Auto-fullscreen is a start-of-playback choice, not a state the player keeps forcing:
+    /// it applies only when playback starts from a page and the setting is on. Next episode,
+    /// queue and return-to-scene inside the player keep whatever the user chose there, and
+    /// with the setting off a windowed window stays exactly its size.
+    /// </summary>
+    public static bool ShouldEnterForPlayback(bool explicitFullscreen, bool setting, bool alreadyFullscreen, bool wasPlaying) =>
+        !alreadyFullscreen && (explicitFullscreen || (setting && !wasPlaying));
+
     /// <summary>While the startup intro plays, another program taking the foreground must not push the intro aside.</summary>
     public bool HoldForeground { get; set; }
 

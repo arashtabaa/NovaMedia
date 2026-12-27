@@ -249,7 +249,7 @@ public partial class SnapshotsPage : UserControl
         else if (_all.Count == 0)
         {
             EmptyTitle.Text = "No snapshots yet";
-            EmptyBody.Text = "While a video plays, press S or the camera button in the player controls. The moment lands here with its title, scene time and dialogue, and one click takes you back to it.";
+            EmptyBody.Text = "While a video plays, press Ctrl+S or the camera button in the player controls. The moment lands here with its title, scene time and dialogue, and one click takes you back to it.";
         }
         else if (ChipFavorites.IsChecked == true && SearchBox.Text.Trim().Length == 0)
         {
