@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Controls;
 using Xunit;
 
@@ -34,4 +35,30 @@ public class DragZoneTests
         Assert.False(DragZone.IsEmptyArea(box));
         Assert.True(DragZone.IsEmptyArea(null));
     });
+
+    [Fact]
+    public void Drag_threshold_separates_clicks_from_drags()
+    {
+        Assert.False(DragZone.PastDragThreshold(2, 2, 4, 4));
+        Assert.True(DragZone.PastDragThreshold(4, 0, 4, 4));
+        Assert.True(DragZone.PastDragThreshold(0, -5, 4, 4));
+    }
+
+    [Fact]
+    public void Physical_pixels_convert_to_device_independent_units()
+    {
+        // 150 percent scaling: 300 physical pixels are 200 device-independent ones.
+        Assert.Equal(new Point(200, 100), DragZone.PhysicalToDip(new Point(300, 150), 1.5, 1.5));
+        Assert.Equal(new Point(300, 150), DragZone.PhysicalToDip(new Point(300, 150), 1, 1));
+        Assert.Equal(new Point(300, 150), DragZone.PhysicalToDip(new Point(300, 150), 0, 0));
+    }
+
+    [Fact]
+    public void Restored_window_keeps_cursor_fraction_and_grab_offset()
+    {
+        // Cursor at 75 percent of the maximized width, grabbed 30 down: the restored window
+        // puts the cursor at 75 percent of its own width, still 30 below its top.
+        Assert.Equal(new Point(900, 70), DragZone.RestoredOrigin(new Point(1500, 100), 800, 0.75, 30));
+        Assert.Equal(new Point(1500, 100), DragZone.RestoredOrigin(new Point(1500, 100), 800, -1, -5));
+    }
 }

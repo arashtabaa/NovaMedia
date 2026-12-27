@@ -196,8 +196,8 @@ public static class SnapshotCapture
         }
         try { command(new[] { "screenshot" }); }
         catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException) { }
-        if (WaitForNewImage(folder, before) is { } found) return Saved(RenameFound(found, settings, source, takenAt), false);
-        if (WaitForNewImage(defaultFolder, beforeDefault) is { } foundDefault) return Saved(RenameFound(foundDefault, settings, source, takenAt), true);
+        if (WaitForNewImage(folder, before) is { } found) return Saved(RenameFound(found, settings, source, takenAt, before.Count), false);
+        if (WaitForNewImage(defaultFolder, beforeDefault) is { } foundDefault) return Saved(RenameFound(foundDefault, settings, source, takenAt, beforeDefault.Count), true);
         return new SnapshotCaptureResult(false, null,
             "Snapshot could not be saved. The snapshot folder is not writable; check Settings, Snapshots.", false);
     }
@@ -231,12 +231,13 @@ public static class SnapshotCapture
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return found; }
     }
 
-    static string RenameFound(string found, SnapshotCaptureSettings settings, SnapshotSource source, DateTime takenAt)
+    static string RenameFound(string found, SnapshotCaptureSettings settings, SnapshotSource source, DateTime takenAt, int imagesBefore)
     {
         var info = new SnapshotMomentInfo(source.Title, source.Year, source.Season, source.Episode,
             source.PositionSec, source.Dialogue, source.SourcePath, takenAt);
         var folder = Path.GetDirectoryName(found)!;
-        var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info, 1, settings.TimeFormat);
+        // Numbered naming counts the pictures already there, exactly as the main path does.
+        var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info, imagesBefore + 1, settings.TimeFormat);
         var target = SnapshotNaming.UniquePath(folder, baseName, Path.GetExtension(found));
         return RenameToMomentName(found, target);
     }

@@ -20,18 +20,56 @@ public class DualSubtitleTests
     }
 
     [Fact]
-    public void RememberedLanguageIsNext()
+    public void RememberedExternalNowPrimaryPicksNoSameLanguageStandIn()
     {
-        Assert.Equal(2, DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(9, "en", null, null)));
-        Assert.Equal(1, DualSubtitles.ChooseSecondary(Tracks, 2, new SubTrackChoice(9, "fa", null, null)));
+        // The remembered file became the main track: track 2 is also English, but it is not it.
+        var remembered = new SubTrackChoice(3, "en", "English SDH", @"C:\Films\Movie.en.srt");
+        Assert.Null(DualSubtitles.ChooseSecondary(Tracks, primaryId: 3, remembered));
+    }
+
+    [Fact]
+    public void ExactIdNeedsLanguageAndTitleAgreement()
+    {
+        Assert.Equal(2, DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(2, "eng", "English", null)));
+        // The id now belongs to another language: never taken on faith, and English is ambiguous.
+        Assert.Null(DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(1, "en", null, null)));
+        // Title disagrees with the id, but title plus language finds the real track.
+        Assert.Equal(3, DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(2, "en", "English SDH", null)));
+    }
+
+    [Fact]
+    public void TitleWithNormalizedLanguageBeatsAmbiguousLanguage()
+    {
+        Assert.Equal(3, DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(9, "eng-US", "english sdh", null)));
+        Assert.Equal(1, DualSubtitles.ChooseSecondary(Tracks, 2, new SubTrackChoice(9, "fas", "Persian", null)));
+    }
+
+    [Fact]
+    public void LanguageAloneOnlyWhenUnambiguous()
+    {
+        // Two English tracks: a remembered language alone cannot say which one.
+        Assert.Null(DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(9, "en", null, null)));
+        // One Persian track, normalized from its three-letter tag.
+        Assert.Equal(1, DualSubtitles.ChooseSecondary(Tracks, 2, new SubTrackChoice(9, "per", null, null)));
     }
 
     [Fact]
     public void SecondaryIsNeverThePrimaryTrack()
     {
-        // Persian remembered, but Persian is already the main track: nothing to restore.
-        Assert.Null(DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(1, "fa", null, null)));
+        Assert.Null(DualSubtitles.ChooseSecondary(Tracks, 1, new SubTrackChoice(1, "fa", "Persian", null)));
         Assert.Null(DualSubtitles.ChooseSecondary(Tracks, 1, null));
+    }
+
+    [Fact]
+    public void ImageTracksAreNeverSecondaryButMayBePrimary()
+    {
+        var tracks = new[]
+        {
+            new SubTrackChoice(1, "fa", "Persian", null, "subrip"),
+            new SubTrackChoice(2, "en", "English PGS", null, "hdmv_pgs_subtitle"),
+        };
+        Assert.Null(DualSubtitles.ChooseSecondary(tracks, 1, new SubTrackChoice(2, "en", "English PGS", null)));
+        Assert.Equal(2, DualSubtitles.ChoosePrimary(tracks, 1, new SubTrackChoice(2, "en", "English PGS", null)));
     }
 
     [Fact]
@@ -43,11 +81,31 @@ public class DualSubtitleTests
     }
 
     [Fact]
-    public void ChoiceRoundTripsThroughJson()
+    public void ApplySequenceClearsSecondaryBeforeSettingSid()
+    {
+        // mpv rejects sid set to the current secondary, so a swap clears that slot first.
+        Assert.Equal(
+            new[] { ("secondary-sid", "no"), ("sid", "2"), ("secondary-sid", "1"), ("secondary-sub-visibility", "yes") },
+            DualSubtitles.ApplySequence(2, 1));
+        Assert.Equal(new[] { ("secondary-sid", "no") }, DualSubtitles.ApplySequence(null, null));
+        Assert.Equal(
+            new[] { ("secondary-sid", "no"), ("secondary-sid", "3"), ("secondary-sub-visibility", "yes") },
+            DualSubtitles.ApplySequence(null, 3));
+    }
+
+    [Fact]
+    public void ChoiceAndPairRoundTripThroughJson()
     {
         var choice = new SubTrackChoice(3, "en", "English SDH", @"C:\Films\Movie.en.srt");
         Assert.Equal(choice, DualSubtitles.FromJson(DualSubtitles.ToJson(choice)));
         Assert.Null(DualSubtitles.FromJson(null));
         Assert.Null(DualSubtitles.FromJson("not json"));
+
+        var pair = new DualPair(Tracks[0], Tracks[2]);
+        Assert.Equal(pair, DualSubtitles.PairFromJson(DualSubtitles.PairToJson(pair)));
+        Assert.Null(DualSubtitles.PairToJson(null));
+        Assert.Null(DualSubtitles.PairToJson(new DualPair(null, null)));
+        // The older single-track memory reads as a secondary with no remembered primary.
+        Assert.Equal(new DualPair(null, choice), DualSubtitles.PairFromJson(DualSubtitles.ToJson(choice)));
     }
 }

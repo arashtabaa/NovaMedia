@@ -196,12 +196,15 @@ public static partial class SubtitleBidi
         string? extFile = null, codec = null, lang = null;
         string? secFile = null, secCodec = null, secLang = null;
         var secondarySid = m.Get("secondary-sid");
+        var primarySid = m.Get("sid");
         if (int.TryParse(m.Get("track-list/count"), out var n))
         {
             for (int i = 0; i < n; i++)
             {
                 if (m.Get($"track-list/{i}/type") != "sub") continue;
-                if (m.Get($"track-list/{i}/selected") == "yes" && sid == null)
+                // The primary is the sid property itself. Both slots report selected=yes, and the
+                // secondary can come first in the list, so "first selected" reads the wrong track.
+                if (primarySid != null && m.Get($"track-list/{i}/id") == primarySid)
                 {
                     sid = m.Get($"track-list/{i}/id");
                     extFile = m.Get($"track-list/{i}/external-filename");
