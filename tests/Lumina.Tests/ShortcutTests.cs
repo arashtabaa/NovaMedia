@@ -24,9 +24,52 @@ public class ShortcutTests
         foreach (var line in conf.Where(l => !l.StartsWith("NEXT") && !l.StartsWith("PREV")))
         {
             var key = line.Split(' ')[0];
+            if (line.EndsWith(" ignore")) continue;   // deliberately dead keys, checked below
             var action = Shortcuts.Actions.FirstOrDefault(a => a.DefaultKeys.Contains(key) && line.Contains(a.Command));
             Assert.NotNull(action);
         }
+    }
+
+    [Fact]
+    public void ExactlyOneVisibleSnapshotShortcutAndNoHiddenDuplicates()
+    {
+        // Ctrl+S is the one default, named as Settings shows it. Plain s, Shift+S and Alt+s
+        // neither take a snapshot nor fall through to mpv's raw screenshot: they are ignored.
+        var snapshot = Shortcuts.Find("snapshot")!;
+        Assert.Equal("Take snapshot", snapshot.Label);
+        Assert.Equal(new[] { "Ctrl+s" }, snapshot.DefaultKeys);
+        Assert.Equal("script-message lumina-snapshot", snapshot.Command);
+        var conf = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "input.conf"));
+        Assert.Contains(conf, l => l == "Ctrl+s script-message lumina-snapshot");
+        foreach (var key in new[] { "s", "S", "Alt+s" })
+        {
+            Assert.Contains(conf, l => l == key + " ignore");
+            Assert.DoesNotContain(conf, l => l.StartsWith(key + " ") && l.Contains("lumina-snapshot"));
+        }
+        Assert.DoesNotContain(conf, l => !l.TrimStart().StartsWith("#") && l.Contains(" screenshot") && !l.Contains("lumina-snapshot"));
+        Assert.Equal(new[] { "Ctrl+s" }, Shortcuts.SnapshotHostKeys(None));
+        Assert.Equal(new[] { "s", "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(None));
+    }
+
+    [Fact]
+    public void SnapshotRebindingMovesTheOneKeyAndFreesNothingHidden()
+    {
+        var rebound = new Dictionary<string, string> { ["snapshot"] = "x" };
+        Assert.Equal(new[] { "x" }, Shortcuts.SnapshotHostKeys(rebound));
+        Assert.Equal(new[] { "s", "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(rebound));
+        var generated = Shortcuts.Generate(rebound);
+        Assert.Contains("Ctrl+s ignore", generated);
+        Assert.Contains("x script-message lumina-snapshot", generated);
+
+        // Explicitly choosing plain s in Settings makes it the one key; the others stay dead.
+        var plain = new Dictionary<string, string> { ["snapshot"] = "s" };
+        Assert.Equal(new[] { "s" }, Shortcuts.SnapshotHostKeys(plain));
+        Assert.Equal(new[] { "S", "Alt+s" }, Shortcuts.SnapshotIgnoredKeys(plain));
+
+        // A screenshot key given to another action is that action's, never stolen or ignored.
+        var taken = new Dictionary<string, string> { ["mute"] = "Alt+s" };
+        Assert.Equal(new[] { "s", "S" }, Shortcuts.SnapshotIgnoredKeys(taken));
+        Assert.Equal(new[] { "Ctrl+s" }, Shortcuts.SnapshotHostKeys(taken));
     }
 
     [Theory]

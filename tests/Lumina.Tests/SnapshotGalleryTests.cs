@@ -92,6 +92,104 @@ public class SnapshotNamingTests
     }
 
     [Fact]
+    public void NamingEdgesNeverProduceABrokenName()
+    {
+        // Missing pieces: no year, season only, episode only, no source file, no time.
+        Assert.Equal("Dune Part Two - 01-24-10", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, Movie(year: null), 1, SnapshotNaming.TimeDash));
+        var seasonOnly = new SnapshotMomentInfo("Severance", 2022, 2, null, 60, null, null, new DateTime(2026, 12, 27));
+        Assert.Equal("Severance - S02 - 00-01-00", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, seasonOnly, 1, SnapshotNaming.TimeDash));
+        var episodeOnly = seasonOnly with { Season = null, Episode = 4 };
+        Assert.Equal("Severance - E04 - 00-01-00", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleTitleTime, null, episodeOnly, 1, SnapshotNaming.TimeDash));
+        var noSource = Movie() with { SourcePath = null };
+        Assert.Equal("Dune Part Two (2024)", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleFileTime, null, noSource, 1, SnapshotNaming.TimeNone));
+        // A position mpv has not settled yet must not throw or write NaN into a name.
+        Assert.Equal("00-00-00", SnapshotNaming.SceneTime(double.NaN, SnapshotNaming.TimeDash));
+        Assert.Equal("00-00-00", SnapshotNaming.SceneTime(-5, SnapshotNaming.TimeDash));
+        // Reserved names stay reserved with an extension; leading separators are tidied.
+        Assert.Equal("CON.txt snapshot", SnapshotNaming.Sanitize("CON.txt"));
+        Assert.Equal("name", SnapshotNaming.Sanitize("- .name"));
+        // Long titles keep the scene time whole instead of truncating it away.
+        var longName = SnapshotNaming.BuildBaseName(SnapshotNaming.StyleTitleTime, null,
+            Movie(new string('x', 200), null, 5050));
+        Assert.True(longName.Length <= SnapshotNaming.MaxBaseLength);
+        Assert.EndsWith("2026-12-27 - 1h24m10s", longName);
+        // Collision suffix still fits the cap.
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { @"C:\Pics\" + new string('y', 120) + ".jpg" };
+        var unique = SnapshotNaming.UniquePath(@"C:\Pics", new string('y', 120), ".jpg", taken.Contains);
+        Assert.True(Path.GetFileNameWithoutExtension(unique).Length <= SnapshotNaming.MaxBaseLength);
+        Assert.EndsWith(" (2).jpg", unique);
+        // Numbered naming continues past the highest existing number.
+        Assert.Equal(8, SnapshotNaming.NextNumber(new[] { "Snapshot 0007.jpg", "Dune.jpg" }));
+        Assert.Equal(3, SnapshotNaming.NextNumber(new[] { "a.jpg", "b.jpg" }));
+    }
+
+    [Fact]
+    public void CustomTemplateTokensAndPersianDialogue()
+    {
+        var info = Episode() with { Dialogue = "سلام دنیا: این یک خط است؟" };
+        Assert.Equal("Severance 2022 S02 E04 2026-12-27 سلام دنیا این یک خط است؟",
+            SnapshotNaming.BuildBaseName(SnapshotNaming.StyleCustom,
+                "{title} {year} {season} {episode} {date} {dialogue}", info));
+        // Missing year and dialogue leave no empty brackets behind.
+        var bare = Movie(year: null) with { Dialogue = null };
+        Assert.Equal("Dune Part Two", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} [{year}] - {dialogue}", bare));
+        // A title containing a token stays literal; tokens are not expanded twice.
+        var tricky = Movie("{time} {dialogue}", null, 60) with { Dialogue = "hello" };
+        Assert.Equal("{time} {dialogue} - hello", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} - {dialogue}", tricky));
+        // Unknown tokens are left as typed, and an empty template falls back to the default.
+        Assert.Equal("Dune Part Two {foo}", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "{title} {foo}", Movie(year: null)));
+        Assert.Equal("Dune Part Two - 2026-12-27 - 1h24m10s", SnapshotNaming.BuildBaseName(
+            SnapshotNaming.StyleCustom, "  ", Movie()));
+    }
+
+    [Fact]
+    public void ImportReadsBackNamesTheAppWrote()
+    {
+        // The default name, from another copy of the database: title, episode, date and
+        // scene time all come back, so the tile groups and reads like the moment it is.
+        Assert.True(SnapshotNaming.TryParseName(
+            @"C:\Pics\Harry Potter\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg", out var hp));
+        Assert.Equal("Harry Potter", hp.Title);
+        Assert.Equal(1, hp.Season);
+        Assert.Equal(1, hp.Episode);
+        Assert.Equal(14 * 60 + 11, hp.PositionSec);
+        Assert.Equal(new DateOnly(2026, 12, 27), hp.TakenDate);
+
+        // Movie with year, every scene-time format, and a collision suffix.
+        Assert.True(SnapshotNaming.TryParseName("Dune Part Two (2024) - 2026-12-27 - 1h24m10s (2).jpg", out var dune));
+        Assert.Equal(("Dune Part Two", 2024, 5050.0), (dune.Title, dune.Year, dune.PositionSec));
+        Assert.True(SnapshotNaming.TryParseName("Dune Part Two (2024) - 01-24-10.png", out var dash));
+        Assert.Equal(5050, dash.PositionSec);
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04 - 84m10s.jpg", out var minutes));
+        Assert.Equal(5050, minutes.PositionSec);
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04 - 2026-12-27 00-41-02.jpg", out var dateDash));
+        Assert.Equal(2462, dateDash.PositionSec);
+        // No scene time in the name: an episode tag or a year still vouches for it.
+        Assert.True(SnapshotNaming.TryParseName("Severance - S02E04.jpg", out var bare));
+        Assert.Null(bare.PositionSec);
+        Assert.Equal(4, bare.Episode);
+
+        // Persian titles survive the round trip.
+        Assert.True(SnapshotNaming.TryParseName("فیلم زیبا - 2026-12-27 - 0h01m00s.jpg", out var fa));
+        Assert.Equal("فیلم زیبا", fa.Title);
+        Assert.Equal(60, fa.PositionSec);
+
+        // Names the app did not write stay anonymous imports.
+        Assert.False(SnapshotNaming.TryParseName("mpv-shot0005.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("Snapshot 0007.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("holiday photo.jpg", out _));
+        Assert.False(SnapshotNaming.TryParseName("IMG_20261227.jpg", out _));
+    }
+
+    [Fact]
     public void FolderPerTitleAndSeason()
     {
         Assert.Equal(@"C:\Pics", SnapshotNaming.FolderFor(@"C:\Pics", "flat", "Dune Part Two", 2024, null));
@@ -191,7 +289,7 @@ public class SnapshotCaptureTests : IDisposable
     }
 
     [Fact]
-    public void PlainScreenshotFallbackFindsTheFileMpvWrote()
+    public void PlainScreenshotFallbackFindsAndRenamesTheFileMpvWrote()
     {
         var result = SnapshotCapture.Capture(
             args =>
@@ -202,7 +300,10 @@ public class SnapshotCaptureTests : IDisposable
             (_, _) => { },
             Settings(_dir), Source(), new DateTime(2026, 12, 27));
         Assert.True(result.Ok);
-        Assert.Equal("mpv-shot0009.jpg", Path.GetFileName(result.ImagePath));
+        // Renamed to the moment name, so it never looks like an anonymous mpv-shot import;
+        // the caller records title, scene time and dialogue against this path.
+        Assert.Equal("Dune Part Two (2024) - 01-24-10.jpg", Path.GetFileName(result.ImagePath));
+        Assert.False(File.Exists(Path.Combine(_dir, "mpv-shot0009.jpg")));
     }
 
     [Fact]
@@ -258,7 +359,7 @@ public class SnapshotCaptureTests : IDisposable
         var found = SnapshotGalleryLogic.ScanFolderImages(_dir);
         Assert.Equal(3, found.Count);
         // And reconciliation imports the nested ones as unknown-origin moments.
-        var (imports, _) = SnapshotGalleryLogic.Reconcile(Array.Empty<Db.Snapshot>(), found);
+        var (imports, _, _) = SnapshotGalleryLogic.Reconcile(Array.Empty<Db.Snapshot>(), found);
         Assert.Equal(3, imports.Count);
     }
 
@@ -320,6 +421,36 @@ public class SnapshotDbTests : IDisposable
         Db.DeleteSnapshot(id);
         Assert.Single(Db.Snapshots());
     }
+
+    [Fact]
+    public void ImportNeverClobbersACaptureAndCaptureUpgradesAnImport()
+    {
+        // Capture recorded first, reconciliation import arrives late: facts survive.
+        Db.AddSnapshot(@"C:\Pics\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+            @"C:\Shows\Harry.Potter.S01E01.mkv", "Harry Potter", "show",
+            null, 1, 1, 851, 3600, "یک جمله", 2000, 1920, 1080);
+        Assert.False(Db.AddImportedSnapshot(
+            @"C:\Pics\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+            "Harry Potter", "show", null, 1, 1, 851, 2000, 1920, 1080));
+        var captured = Db.Snapshots().Single();
+        Assert.True(captured.CanReturn);
+        Assert.Equal("یک جمله", captured.Dialogue);
+
+        // Import first (another copy's picture), capture later: the row upgrades in place
+        // and keeps its favorite mark.
+        Assert.True(Db.AddImportedSnapshot(@"C:\Pics\Dune Part Two (2024) - 01-24-10.jpg",
+            "Dune Part Two", "movie", 2024, null, null, 5050, 1000, 1920, 1080));
+        var imported = Db.Snapshots().Single(m => m.Title == "Dune Part Two");
+        Assert.False(imported.CanReturn); // scene known from the name, file unknown
+        Db.SetSnapshotFavorite(imported.Id, true);
+        Db.AddSnapshot(@"C:\Pics\Dune Part Two (2024) - 01-24-10.jpg",
+            @"C:\Films\Dune.mkv", "Dune Part Two", "movie",
+            2024, null, null, 5050, 9960, null, 1000, 1920, 1080);
+        var upgraded = Db.Snapshots().Single(m => m.Title == "Dune Part Two");
+        Assert.Equal(imported.Id, upgraded.Id);
+        Assert.True(upgraded.CanReturn);
+        Assert.True(upgraded.Favorite);
+    }
 }
 
 public class SnapshotGalleryLogicTests
@@ -343,8 +474,13 @@ public class SnapshotGalleryLogicTests
     public void FavoritesAndHiddenAreRespected()
     {
         var moments = new[] { M(1, "A", fav: true), M(2, "B"), M(3, "C", fav: true) };
-        Assert.Equal(2, SnapshotGalleryLogic.Filter(moments, null, true).Count);
+        Assert.Equal(new long[] { 1, 3 }, SnapshotGalleryLogic.Filter(moments, null, true).Select(m => m.Id));
         Assert.Single(SnapshotGalleryLogic.Filter(moments, null, true, m => m.Id == 3));
+        // Toggling inside the large view replaces the moment; the filter follows at once, both ways.
+        var toggled = moments.Select(m => m.Id == 2 ? m with { Favorite = true } : m).ToArray();
+        Assert.Equal(new long[] { 1, 2, 3 }, SnapshotGalleryLogic.Filter(toggled, null, true).Select(m => m.Id));
+        var untoggled = toggled.Select(m => m.Id == 1 ? m with { Favorite = false } : m).ToArray();
+        Assert.Equal(new long[] { 2, 3 }, SnapshotGalleryLogic.Filter(untoggled, null, true).Select(m => m.Id));
     }
 
     [Fact]
@@ -363,15 +499,125 @@ public class SnapshotGalleryLogicTests
     }
 
     [Fact]
+    public void GroupingDefaultsToByTitleAndRemembersAllMoments()
+    {
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(null));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault(""));
+        Assert.Equal("by-title", SnapshotGalleryLogic.GroupingDefault("by-title"));
+        Assert.Equal("all", SnapshotGalleryLogic.GroupingDefault("all"));
+        Assert.Equal("Harry Potter  ·  1 moment", SnapshotGalleryLogic.GroupHeading("Harry Potter", 1));
+        Assert.Equal("Imported snapshots  ·  5 moments", SnapshotGalleryLogic.GroupHeading("Imported snapshots", 5));
+    }
+
+    [Fact]
     public void ReconcileImportsNewAndHidesMissing()
     {
         var records = new[] { M(1, "A"), M(2, "B") };
         var folder = new[] { (@"C:\Pics\1.jpg", 100L), (@"C:\Pics\new.png", 200L), (@"C:\Pics\notes.txt", 300L) };
-        var (imports, visible) = SnapshotGalleryLogic.Reconcile(records, folder,
+        var (imports, visible, _) = SnapshotGalleryLogic.Reconcile(records, folder,
             imageExists: p => p.EndsWith("1.jpg"));
         Assert.Single(imports);
         Assert.Equal(@"C:\Pics\new.png", imports[0].Path);
         Assert.Single(visible);
+    }
+
+    [Fact]
+    public void ReconcileUpgradesOldAnonymousImportsFromTheirNames()
+    {
+        var records = new[]
+        {
+            new Db.Snapshot(1, @"C:\Pics\Harry Potter\Harry Potter - S01E01 - 2026-12-27 - 0h14m11s.jpg",
+                null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(2, @"C:\Pics\mpv-shot0005.jpg",
+                null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+            M(3, "Severance", season: 2, episode: 4, pos: 100), // a real capture: untouched
+        };
+        var (_, _, upgrades) = SnapshotGalleryLogic.Reconcile(records,
+            Array.Empty<(string, long)>(), imageExists: _ => true);
+        var upgrade = Assert.Single(upgrades);
+        Assert.Equal(1, upgrade.Id);
+        Assert.Equal("Harry Potter", upgrade.Parsed.Title);
+        Assert.Equal(851, upgrade.Parsed.PositionSec);
+    }
+
+    [Fact]
+    public void LibraryMatchAttachesOnlyOneConfidentFile()
+    {
+        MediaItem Ep(string path, string title = "Harry Potter", int s = 1, int e = 1) =>
+            new() { Path = path, Kind = "show", Title = title, Season = s, Episode = e };
+        var parsed = new ParsedSnapshotName("Harry Potter", null, 1, 1, 851, null);
+        var library = new[] { Ep(@"C:\Shows\HP.S01E01.mkv"), Ep(@"C:\Shows\HP.S01E02.mkv", e: 2) };
+
+        var match = SnapshotGalleryLogic.MatchLibrary(parsed, library, fileExists: _ => true);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Matched, match.Status);
+        Assert.Equal(@"C:\Shows\HP.S01E01.mkv", match.Item!.Path);
+
+        // Two copies of the same episode: ambiguous, never guessed.
+        var dup = library.Append(Ep(@"D:\Backup\HP.S01E01.mkv")).ToArray();
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Ambiguous,
+            SnapshotGalleryLogic.MatchLibrary(parsed, dup, fileExists: _ => true).Status);
+
+        // Not in the library, locked, missing on disk, and no scene time in the name.
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoMatch,
+            SnapshotGalleryLogic.MatchLibrary(parsed, Array.Empty<MediaItem>(), fileExists: _ => true).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Locked,
+            SnapshotGalleryLogic.MatchLibrary(parsed, library, isLocked: _ => true, fileExists: _ => true).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoMatch,
+            SnapshotGalleryLogic.MatchLibrary(parsed, library, fileExists: _ => false).Status);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.NoScene,
+            SnapshotGalleryLogic.MatchLibrary(parsed with { PositionSec = null }, library, fileExists: _ => true).Status);
+
+        // A film matches on title and year; the wrong year is a different film.
+        var film = new ParsedSnapshotName("Dune Part Two", 2024, null, null, 5050, null);
+        var films = new[]
+        {
+            new MediaItem { Path = @"C:\Films\Dune2.mkv", Kind = "movie", Title = "Dune: Part Two", FileTitle = "Dune Part Two", Year = 2024 },
+            new MediaItem { Path = @"C:\Films\Dune1984.mkv", Kind = "movie", Title = "Dune Part Two", Year = 1984 },
+        };
+        var filmMatch = SnapshotGalleryLogic.MatchLibrary(film, films, fileExists: _ => true);
+        Assert.Equal(SnapshotGalleryLogic.LibraryMatchStatus.Matched, filmMatch.Status);
+        Assert.Equal(@"C:\Films\Dune2.mkv", filmMatch.Item!.Path);
+
+        // Attachments: only rows with a known scene and no file yet.
+        var rows = new[]
+        {
+            new Db.Snapshot(1, @"C:\Pics\a.jpg", null, "Harry Potter", "show", null, 1, 1, 851, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(2, @"C:\Pics\b.jpg", @"C:\Shows\HP.S01E01.mkv", "Harry Potter", "show", null, 1, 1, 851, null, null, 100, 1920, 1080, false),
+            new Db.Snapshot(3, @"C:\Pics\mpv-shot0005.jpg", null, null, null, null, null, null, null, null, null, 100, 1920, 1080, false),
+        };
+        var attachments = SnapshotGalleryLogic.LibraryAttachments(rows, library, fileExists: _ => true);
+        Assert.Equal(new[] { (1L, @"C:\Shows\HP.S01E01.mkv") }, attachments);
+    }
+
+    [Fact]
+    public void NamingWarningOnlyWhenNamesDoNotDescribeThemselves()
+    {
+        // The recommended style, and every scene-time format that keeps the scene: no warning.
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeDateLetters));
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeDash));
+        Assert.Null(SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {season}{episode} - {time}", SnapshotNaming.TimeLetters));
+
+        // Numbered, title-date, file-time and no-time names lose something; the warning says what.
+        var numbered = SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleNumbered, null, SnapshotNaming.TimeDateLetters);
+        Assert.Contains("the title", numbered);
+        Assert.Contains("the season and episode", numbered);
+        Assert.Contains("the scene time", numbered);
+        Assert.Contains("Play from here", numbered);
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleDate, null, SnapshotNaming.TimeDateLetters));
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleTitleTime, null, SnapshotNaming.TimeNone));
+        Assert.Contains("the title", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleFileTime, null, SnapshotNaming.TimeDateLetters));
+        // A custom template without the episode or the time warns; adding them clears it.
+        Assert.Contains("the season and episode", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {time}", SnapshotNaming.TimeLetters));
+        Assert.Contains("the scene time", SnapshotNaming.NamingWarning(
+            SnapshotNaming.StyleCustom, "{title} - {season}{episode}", SnapshotNaming.TimeLetters));
     }
 
     [Fact]

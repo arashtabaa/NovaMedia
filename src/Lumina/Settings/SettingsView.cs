@@ -26,6 +26,7 @@ public sealed class SettingsView : UserControl
     readonly TextBlock _status = new() { Style = Res<Style>("Lumina.Text.Muted"), Margin = new Thickness(0, 0, 0, 14) };
     readonly Dictionary<string, System.Windows.Controls.RadioButton> _nav = new();
     SubtitlePreview? _subPreview;
+    TextBlock? _namingWarning;
     string _category = Environment.GetEnvironmentVariable("LUMINA_CATEGORY") is { Length: > 0 } c0 && Catalog.Categories.Any(c => c.Id == c0) ? c0 : "general";
 
     static T Res<T>(string key) => (T)Application.Current.FindResource(key);
@@ -137,6 +138,19 @@ public sealed class SettingsView : UserControl
                 stack.Children.Add(Row(d));
             }
             _rows.Children.Add(new Border { Style = Res<Style>("Lumina.Group"), Margin = new Thickness(0, 0, 0, 28), Child = stack });
+            if (section.Key is ("snapshots", "File names"))
+            {
+                // Live warning: a naming choice whose names do not describe themselves may
+                // leave imported snapshots unrecognized, ungrouped and without Play from here.
+                _namingWarning = new TextBlock
+                {
+                    Style = Res<Style>("Lumina.Text.Caption"), TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(6, -18, 6, 28),
+                };
+                _namingWarning.SetResourceReference(TextBlock.ForegroundProperty, "Lumina.Brush.Danger");
+                _rows.Children.Add(_namingWarning);
+                RefreshNamingWarning();
+            }
         }
     }
 
@@ -198,6 +212,18 @@ public sealed class SettingsView : UserControl
         if (d.Key == "voice.mode") Refresh("voice.pttKey");
         if (Lumina.Subtitles.SubtitleAppearance.IsAppearanceKey(d.Key))
             _subPreview?.Refresh(Lumina.Subtitles.SubtitleAppearance.FromSettings());
+        if (d.Key is "snapshots.naming" or "snapshots.timeFormat" or "snapshots.template")
+            RefreshNamingWarning();
+    }
+
+    void RefreshNamingWarning()
+    {
+        if (_namingWarning is null) return;
+        var warning = Lumina.Snapshots.SnapshotNaming.NamingWarning(
+            AppSettings.Get("snapshots.naming"), AppSettings.Get("snapshots.template"),
+            AppSettings.Get("snapshots.timeFormat"));
+        _namingWarning.Text = warning ?? "";
+        _namingWarning.Visibility = warning is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ---------- controls ----------
@@ -222,7 +248,12 @@ public sealed class SettingsView : UserControl
                     Width = 300, ItemsSource = d.Choices, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = value,
                 };
                 System.Windows.Automation.AutomationProperties.SetName(cb, d.Label);
-                cb.SelectionChanged += (_, _) => { if (cb.SelectedValue is string s) Commit(d, s); };
+                cb.ToolTip = d.Choices!.FirstOrDefault(c => c.Value == value)?.Label;
+                cb.SelectionChanged += (_, _) =>
+                {
+                    cb.ToolTip = (cb.SelectedItem as Choice)?.Label;
+                    if (cb.SelectedValue is string s) Commit(d, s);
+                };
                 _updaters[d.Key] = v => cb.SelectedValue = v;
                 return cb;
             }
@@ -285,6 +316,16 @@ public sealed class SettingsView : UserControl
                 else tb.Width = d.Kind == Kind.Color ? 140 : 300;
                 System.Windows.Automation.AutomationProperties.SetName(tb, d.Label);
                 tb.LostFocus += (_, _) => CommitText(d, tb.Text, s => tb.Text = s);
+                if (d.Key == "snapshots.template")
+                    tb.TextChanged += (_, _) =>
+                    {
+                        if (_namingWarning is null) return;
+                        var warning = Lumina.Snapshots.SnapshotNaming.NamingWarning(
+                            AppSettings.Get("snapshots.naming"), tb.Text,
+                            AppSettings.Get("snapshots.timeFormat"));
+                        _namingWarning.Text = warning ?? "";
+                        _namingWarning.Visibility = warning is null ? Visibility.Collapsed : Visibility.Visible;
+                    };
                 if (!multi) tb.KeyDown += (_, e) => { if (e.Key == Key.Enter) CommitText(d, tb.Text, s => tb.Text = s); };
                 if (d.Kind != Kind.Color) return tb;
                 var sw = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), BorderBrush = Res<Brush>("Lumina.Brush.BorderInput"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 10, 0) };

@@ -207,10 +207,10 @@ public static class OpenSubtitles
     }
 
     /// <summary>Downloads a chosen candidate and remembers it as this file's subtitle, so it loads by itself next time.</summary>
-    public static async Task<string> ChooseAsync(string videoPath, SubHit hit)
+    public static async Task<string> ChooseAsync(string videoPath, SubHit hit, bool remember = true)
     {
         var path = await Download(hit);
-        Db.KvSet(CacheKey(videoPath, await Task.Run(() => Hash(videoPath))), path);
+        if (remember) Db.KvSet(CacheKey(videoPath, await Task.Run(() => Hash(videoPath))), path);
         return path;
     }
 

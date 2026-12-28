@@ -16,7 +16,7 @@ public sealed class PlaybackSession
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     double _pos, _dur;
     int _ticks;
-    bool _started, _paused;
+    bool _started, _paused, _stopped;
 
     public PlaybackSession(Mpv mpv, MediaItem item)
     {
@@ -73,6 +73,8 @@ public sealed class PlaybackSession
     /// <summary>Call before the mpv handle is gone; uses the last polled values if mpv already quit.</summary>
     public void Stop()
     {
+        if (_stopped) return;
+        _stopped = true;
         _timer.Stop();
         try { Poll(); } catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { } // mpv already shut down: keep last values
         Save();

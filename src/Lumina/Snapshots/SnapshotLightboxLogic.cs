@@ -3,8 +3,8 @@ using System.IO;
 namespace Lumina.Snapshots;
 
 /// <summary>
-/// Pure math and text for the cinematic snapshot large view: zoom toward the cursor, pan clamping,
-/// the filmstrip window, the counter, and which lines the bottom overlay carries. Tested without a window.
+/// Pure math and text for the snapshot large view: zoom toward the cursor, pan clamping,
+/// and which lines the info row carries. Tested without a window.
 /// </summary>
 public static class SnapshotLightboxLogic
 {
@@ -49,19 +49,6 @@ public static class SnapshotLightboxLogic
     public static double ActualScale(double naturalWidth, double fitWidth) =>
         naturalWidth > 0 && fitWidth > 0 ? ClampScale(naturalWidth / fitWidth) : 2;
 
-    /// <summary>The slice of the filmstrip to show: at most max thumbs, centred on current, clamped at the ends.</summary>
-    public static (int Start, int Count) FilmstripWindow(int total, int index, int max = 9)
-    {
-        if (total <= 0 || max <= 0) return (0, 0);
-        int count = Math.Min(total, max);
-        int start = Math.Clamp(index - count / 2, 0, total - count);
-        return (start, count);
-    }
-
-    /// <summary>"2 / 3", or empty when there is nothing to count.</summary>
-    public static string Counter(int index, int total) =>
-        total > 0 && index >= 0 ? $"{index + 1} / {total}" : "";
-
     /// <summary>The overlay headline: the title, or the file name for an imported picture.</summary>
     public static string OverlayTitle(string? title, string imagePath) =>
         string.IsNullOrWhiteSpace(title)
@@ -72,11 +59,32 @@ public static class SnapshotLightboxLogic
     public static string OverlayMeta(params string?[] parts) =>
         string.Join("  ·  ", parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
 
-    /// <summary>The honest note when Play from here cannot work, or null when it can.</summary>
-    public static string? OverlayNote(bool canReturn, bool sourceGone) =>
+    /// <summary>
+    /// Width of the info row under the photo: the photo's width, but never so narrow that the
+    /// buttons crush the title on a portrait picture, and never wider than the room available.
+    /// </summary>
+    public static double InfoWidth(double photoWidth, double availableWidth)
+    {
+        if (availableWidth <= 0) return Math.Max(0, photoWidth);
+        return Math.Min(Math.Max(photoWidth, Math.Min(520, availableWidth)), availableWidth);
+    }
+
+    /// <summary>The honest note when Play from here cannot work, or null when it can. A moment
+    /// that knows its scene but has no file (a stream, or a name read back on import) says so;
+    /// an anonymous import knows neither.</summary>
+    public static string? OverlayNote(bool canReturn, bool sourceGone, bool isStream = false,
+        SnapshotGalleryLogic.LibraryMatchStatus? match = null) =>
         sourceGone
             ? "The video this moment came from has moved or been deleted. Locate it once and Play from here works again."
             : canReturn
                 ? null
-                : "This picture was already in the snapshot folder, so its scene is unknown and there is nowhere to go back to.";
+                : match == SnapshotGalleryLogic.LibraryMatchStatus.Ambiguous
+                    ? "This moment knows its title, episode and scene from its file name, but more than one file in your library matches, so Nova Media did not guess which one it came from. Play from here stays off rather than opening the wrong file."
+                    : match == SnapshotGalleryLogic.LibraryMatchStatus.NoMatch
+                        ? "This moment knows its title, episode and scene from its file name, but no matching file is in your library yet. Add it to the library and Play from here will work by itself."
+                        : match == SnapshotGalleryLogic.LibraryMatchStatus.Locked
+                            ? "This moment matches a file in a locked folder. Unlock that folder and Play from here will work."
+                            : isStream
+                                ? "This moment knows its scene, shown above, but the file it came from is not recorded, so there is nowhere to go back to. Snapshots taken here record their file and get Play from here."
+                                : "This picture was already in the snapshot folder (taken before the gallery, or by another copy of the app), so its scene is unknown and there is nowhere to go back to. Snapshots taken here record their scene and get Play from here.";
 }

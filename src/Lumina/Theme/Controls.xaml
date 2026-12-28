@@ -262,6 +262,47 @@
         </Setter>
     </Style>
 
+    <!-- Circular translucent play glyph over artwork: the Continue watching / Resume tile language
+         (Lumina.HeroCard), shared so snapshot tiles hover exactly like library tiles. -->
+    <Style x:Key="Lumina.Btn.PlayGlyph" TargetType="Button" BasedOn="{StaticResource Lumina.Btn.Icon}">
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bg" CornerRadius="26" Background="#8C000000"
+                            BorderThickness="1" BorderBrush="#66FFFFFF">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bg" Property="Background" Value="#B3000000" />
+                        </Trigger>
+                        <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsKeyboardFocused" Value="True" /><Condition Property="app:FocusMode.Keyboard" Value="True" /></MultiTrigger.Conditions>
+                            <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource Lumina.Brush.Accent}" />
+                        </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Bare star glyph over snapshot artwork: no box, no pill, just the star. -->
+    <Style x:Key="Lumina.Btn.StarGlyph" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- Home tile: a raised surface that behaves as one big button. -->
     <Style x:Key="Lumina.Btn.Tile" TargetType="Button">
         <Setter Property="Padding" Value="18,16" />

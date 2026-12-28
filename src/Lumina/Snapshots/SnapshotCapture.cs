@@ -21,14 +21,21 @@ public sealed record SnapshotCaptureSettings(
         var folder = AppSettings.Get("snapshots.folder").Trim();
         return new SnapshotCaptureSettings(
             folder.Length > 0 ? folder : DefaultFolder,
-            AppSettings.Get("snapshots.format"),
-            (int)Math.Round(AppSettings.Num("snapshots.quality")),
+            OneOf(AppSettings.Get("snapshots.format"), "png", "png", "jpg", "webp"),
+            Math.Clamp((int)Math.Round(AppSettings.Num("snapshots.quality")), 40, 100),
             AppSettings.Bool("snapshots.webpLossless"),
-            (int)Math.Round(AppSettings.Num("snapshots.pngCompression")),
-            AppSettings.Get("snapshots.naming"),
+            Math.Clamp((int)Math.Round(AppSettings.Num("snapshots.pngCompression")), 0, 9),
+            OneOf(AppSettings.Get("snapshots.naming"), SnapshotNaming.StyleTitleTime,
+                SnapshotNaming.StyleTitleTime, SnapshotNaming.StyleTitleDate, SnapshotNaming.StyleFileTime,
+                SnapshotNaming.StyleNumbered, SnapshotNaming.StyleCustom),
             AppSettings.Get("snapshots.template"),
-            AppSettings.Get("snapshots.timeFormat"),
-            AppSettings.Get("snapshots.organize"));
+            OneOf(AppSettings.Get("snapshots.timeFormat"), SnapshotNaming.TimeDateLetters,
+                SnapshotNaming.TimeDateLetters, SnapshotNaming.TimeDash, SnapshotNaming.TimeLetters,
+                SnapshotNaming.TimeDots, SnapshotNaming.TimeMinutes, SnapshotNaming.TimeDate, SnapshotNaming.TimeNone),
+            OneOf(AppSettings.Get("snapshots.organize"), "per-title", "per-title", "per-title-season", "flat"));
+
+        static string OneOf(string value, string fallback, params string[] allowed) =>
+            allowed.Contains(value.Trim().ToLowerInvariant()) ? value.Trim().ToLowerInvariant() : fallback;
     }
 
     /// <summary>
@@ -148,7 +155,7 @@ public static class SnapshotCapture
                 if (TryEnsureWritable(wantedDefault)) folder = wantedDefault;
                 else if (!string.Equals(settings.Folder, defaultFolder, StringComparison.OrdinalIgnoreCase)
                          && TryEnsureWritable(defaultFolder)) folder = defaultFolder;
-                else return PlainScreenshotOnly(command, setOption, settings, settings.Folder, defaultFolder);
+                else return PlainScreenshotOnly(command, setOption, settings, source, takenAt, settings.Folder, defaultFolder);
             }
         }
 
@@ -160,7 +167,7 @@ public static class SnapshotCapture
 
         var info = new SnapshotMomentInfo(source.Title, source.Year, source.Season, source.Episode,
             source.PositionSec, source.Dialogue, source.SourcePath, takenAt);
-        int nextNumber = ImagesIn(folder).Count + 1;
+        int nextNumber = SnapshotNaming.NextNumber(ImagesIn(folder).Select(Path.GetFileName)!);
         var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info, nextNumber, settings.TimeFormat);
         var target = SnapshotNaming.UniquePath(folder, baseName, settings.Extension);
 
@@ -176,7 +183,7 @@ public static class SnapshotCapture
         try { command(new[] { "screenshot" }); }
         catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException) { }
         if (WaitForNewImage(folder, before) is { } found)
-            return Saved(found, fellBack);
+            return Saved(RenameToMomentName(found, target), fellBack);
 
         return new SnapshotCaptureResult(false, null,
             "Snapshot could not be saved. Check the snapshot folder in Settings.", fellBack);
@@ -185,7 +192,7 @@ public static class SnapshotCapture
     /// <summary>Neither folder can be written: still try mpv's own screenshot, which may have somewhere of its own to go.</summary>
     static SnapshotCaptureResult PlainScreenshotOnly(
         Action<string[]> command, Action<string, string> setOption,
-        SnapshotCaptureSettings settings, string folder, string defaultFolder)
+        SnapshotCaptureSettings settings, SnapshotSource source, DateTime takenAt, string folder, string defaultFolder)
     {
         var before = ImagesIn(folder);
         var beforeDefault = ImagesIn(defaultFolder);
@@ -196,8 +203,8 @@ public static class SnapshotCapture
         }
         try { command(new[] { "screenshot" }); }
         catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException) { }
-        if (WaitForNewImage(folder, before) is { } found) return Saved(found, false);
-        if (WaitForNewImage(defaultFolder, beforeDefault) is { } foundDefault) return Saved(foundDefault, true);
+        if (WaitForNewImage(folder, before) is { } found) return Saved(RenameFound(found, settings, source, takenAt, before.Count), false);
+        if (WaitForNewImage(defaultFolder, beforeDefault) is { } foundDefault) return Saved(RenameFound(foundDefault, settings, source, takenAt, beforeDefault.Count), true);
         return new SnapshotCaptureResult(false, null,
             "Snapshot could not be saved. The snapshot folder is not writable; check Settings, Snapshots.", false);
     }
@@ -210,6 +217,36 @@ public static class SnapshotCapture
             Thread.Sleep(50);
         }
         return NewestNewImage(folder, before);
+    }
+
+    /// <summary>
+    /// The plain-screenshot fallback writes an mpv-shotNNNN name. Rename it to the moment name the exact
+    /// write would have used, so a snapshot taken in the app never looks like an anonymous import.
+    /// A rename that fails keeps the found file: the picture matters more than its name.
+    /// </summary>
+    static string RenameToMomentName(string found, string target)
+    {
+        try
+        {
+            if (string.Equals(found, target, StringComparison.OrdinalIgnoreCase)) return found;
+            var dest = File.Exists(target)
+                ? SnapshotNaming.UniquePath(Path.GetDirectoryName(target)!, Path.GetFileNameWithoutExtension(target), Path.GetExtension(target))
+                : target;
+            File.Move(found, dest);
+            return dest;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return found; }
+    }
+
+    static string RenameFound(string found, SnapshotCaptureSettings settings, SnapshotSource source, DateTime takenAt, int imagesBefore)
+    {
+        var info = new SnapshotMomentInfo(source.Title, source.Year, source.Season, source.Episode,
+            source.PositionSec, source.Dialogue, source.SourcePath, takenAt);
+        var folder = Path.GetDirectoryName(found)!;
+        var baseName = SnapshotNaming.BuildBaseName(settings.NamingStyle, settings.Template, info,
+            SnapshotNaming.NextNumber(ImagesIn(folder).Select(Path.GetFileName)!), settings.TimeFormat);
+        var target = SnapshotNaming.UniquePath(folder, baseName, Path.GetExtension(found));
+        return RenameToMomentName(found, target);
     }
 
     static SnapshotCaptureResult Saved(string path, bool fellBack) => new(true, path,

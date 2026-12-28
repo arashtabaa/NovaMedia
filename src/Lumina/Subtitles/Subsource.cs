@@ -390,10 +390,10 @@ public static partial class Subsource
         return dest;
     }
 
-    public static async Task<string> ChooseAsync(string videoPath, SubsourceHit hit, int? episode)
+    public static async Task<string> ChooseAsync(string videoPath, SubsourceHit hit, int? episode, bool remember = true)
     {
         var path = await Download(hit, episode);
-        Db.KvSet(CacheKey(videoPath), path);
+        if (remember) Db.KvSet(CacheKey(videoPath), path);
         return path;
     }
 

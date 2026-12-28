@@ -245,9 +245,9 @@
         <!-- The window has no caption buttons of its own: moving, resizing, minimising and closing live in the top bar's menu, so the
              bar can use the whole width. The strip below the top edge still drags the window (and a double-click maximises it). -->
         <!-- The file name during playback, on its own strip above the picture. Not the TitleBar's own Title: that one never shortens. -->
-        <TextBlock x:Name="BarTitle" Grid.Row="0" Grid.RowSpan="2" VerticalAlignment="Top" Height="32" Padding="16,8,16,0" Panel.ZIndex="6"
+        <TextBlock x:Name="BarTitle" Grid.Row="0" Grid.RowSpan="2" VerticalAlignment="Top" Height="32" Padding="16,8,16,0" Panel.ZIndex="8"
                    IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Style="{StaticResource Lumina.Text.Caption}" Visibility="Collapsed" />
-        <Border x:Name="DragStrip" Grid.Row="0" Height="12" VerticalAlignment="Top" Background="Transparent" Panel.ZIndex="5" MouseLeftButtonDown="OnDragStrip" />
+        <Border x:Name="DragStrip" Grid.Row="0" Height="12" VerticalAlignment="Top" Background="Transparent" Panel.ZIndex="9" MouseLeftButtonDown="OnDragStrip" />
 
         <!-- ================= Top bar ================= -->
         <!-- Theme-aware tinted backdrop fades in smoothly only when the page scrolls down -->
@@ -681,6 +681,16 @@
                         <app:Shelf x:Name="ShelfMovies" Title="Movies" />
                         <app:Shelf x:Name="ShelfShows" Title="TV shows" />
                         <app:Shelf x:Name="ShelfRecent" Title="Recently added" />
+                        <StackPanel x:Name="HomeSnapshots" Margin="0,6,0,10" Visibility="Collapsed">
+                            <Grid Margin="2,0,2,10">
+                                <TextBlock Text="Snapshots" Style="{StaticResource Lumina.Text.Section}" VerticalAlignment="Center" />
+                                <Button HorizontalAlignment="Right" Style="{StaticResource Lumina.Btn.Link}" Content="See all"
+                                        Click="OnHomeSnapshotsSeeAll" AutomationProperties.Name="See all snapshots" />
+                            </Grid>
+                            <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Focusable="False" PreviewMouseWheel="OnRowWheel" app:SmoothScroll.OwnsWheel="True">
+                                <StackPanel x:Name="HomeSnapshotTiles" Orientation="Horizontal" />
+                            </ScrollViewer>
+                        </StackPanel>
                         <app:Shelf x:Name="ShelfUnwatched" Title="Unwatched" />
                         <app:Shelf x:Name="ShelfFavourites" Title="Favourites" />
                         <app:Shelf x:Name="ShelfCollections" Title="Collections" ShowSeeAll="False" CardTemplate="{StaticResource Lumina.GenreTile}" />
@@ -991,15 +1001,15 @@
         </Grid>
 
         <!-- mpv child HWND lives here while playing. It covers the top bar and the pages, and sits below the title bar so the caption buttons stay clickable. -->
-        <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="Black" Visibility="Collapsed" Panel.ZIndex="2" />
+        <Border x:Name="Stage" Grid.Row="1" Grid.RowSpan="3" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="2" />
         <!-- For screen readers: the controller's twin (see PlayerMirror). Invisible, never hit by the mouse, only present while a video plays. -->
         <Border x:Name="MirrorHost" Grid.Row="1" Grid.RowSpan="3" Panel.ZIndex="3" Opacity="0" IsHitTestVisible="False" VerticalAlignment="Bottom" HorizontalAlignment="Center" Visibility="Collapsed" />
         <!-- Fullscreen online trailer theatre; lazily initialized only when a trailer is opened. -->
-        <Border x:Name="TrailerHost" Grid.Row="0" Grid.RowSpan="4" Background="Black" Visibility="Collapsed" Panel.ZIndex="10" />
+        <Border x:Name="TrailerHost" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="10" />
         <!-- Full-window startup intro overlay: plays intro.mp4 via bundled libmpv (zero WMP dependency), then smoothly fades black into Home with zero flash. -->
-        <Grid x:Name="IntroHost" Grid.Row="0" Grid.RowSpan="4" Background="Black" Visibility="Collapsed" Panel.ZIndex="20"
+        <Grid x:Name="IntroHost" Grid.Row="0" Grid.RowSpan="4" Background="{DynamicResource Lumina.Brush.Bg}" Visibility="Collapsed" Panel.ZIndex="20"
               Focusable="True" FocusVisualStyle="{x:Null}" MouseDown="OnIntroSkipClick">
-            <Border x:Name="IntroVideoHost" Background="Black" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <Border x:Name="IntroVideoHost" Background="{DynamicResource Lumina.Brush.Bg}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
         </Grid>
     </Grid>
 </ui:FluentWindow>

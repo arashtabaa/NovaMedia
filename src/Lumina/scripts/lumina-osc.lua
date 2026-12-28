@@ -211,6 +211,58 @@ local function track_name(t)
     return n
 end
 
+-- ---------- dual subtitles ----------
+-- Image tracks (PGS and friends) render in their own place and cannot sit above the main
+-- subtitle, so they are never offered as the second track.
+local image_codecs = { hdmv_pgs_subtitle = true, dvd_subtitle = true, dvb_subtitle = true,
+                       xsub = true, vobsub = true, pgssub = true }
+local function is_text_sub(t)
+    return t.type == "sub" and not image_codecs[(t.codec or ""):lower()]
+end
+
+-- mpv rejects setting sid to the track that is already the secondary, so every exchange
+-- clears the secondary slot first, then sets sid, then the secondary.
+local function set_pair(primary, secondary)
+    mp.set_property("secondary-sid", "no")
+    if primary then mp.set_property_number("sid", primary) end
+    if secondary and secondary ~= primary then
+        mp.set_property_number("secondary-sid", secondary)
+        mp.set_property("secondary-sub-visibility", "yes")
+    end
+end
+
+local function pick_primary(t)
+    local sid = mp.get_property_native("sid")
+    local sec = mp.get_property_native("secondary-sid")
+    if sec and t.id == sec and sid then
+        -- Picking the second track as the main one is a swap, not a rejection.
+        set_pair(t.id, sid)
+        mp.commandv("script-message", "lumina-dual-swap")
+    else
+        mp.set_property_number("sid", t.id)
+    end
+end
+
+local function pick_secondary(t)
+    mp.set_property_number("secondary-sid", t.id)
+    mp.set_property("secondary-sub-visibility", "yes")
+    mp.commandv("script-message", "lumina-dual", tostring(t.id), t.lang or "", t.title or "", t["external-filename"] or "")
+end
+
+local function clear_secondary()
+    mp.set_property("secondary-sid", "no")
+    mp.commandv("script-message", "lumina-dual", "no", "", "", "")
+end
+
+local function swap_dual()
+    local sid = mp.get_property_native("sid")
+    local sec = mp.get_property_native("secondary-sid")
+    if sid and sec then
+        set_pair(sec, sid)
+        mp.commandv("script-message", "lumina-dual-swap")
+    end
+end
+
 -- ---------- layout and drawing ----------
 
 local function layout(w, h)
@@ -322,8 +374,30 @@ local function menu_items(name)
         items[#items + 1] = { label = "Off", on = not sid, run = function() mp.set_property("sid", "no") end }
         for _, t in ipairs(tl) do
             if t.type == "sub" then
-                items[#items + 1] = { label = track_name(t), detail = track_detail(t), on = (sid == t.id), run = function() mp.set_property_number("sid", t.id) end }
+                items[#items + 1] = { label = track_name(t), detail = track_detail(t), on = (sid == t.id), run = function() pick_primary(t) end }
             end
+        end
+        -- Dual subtitles: a second track above the main one (mpv secondary-sid). The host remembers
+        -- the choice per video and turns the setting on; swapping exchanges the two slots.
+        local sec = mp.get_property_native("secondary-sid")
+        items[#items + 1] = { label = "Second subtitle: Off", dim = true, on = not sec, reopen = "cc", run = clear_secondary }
+        local second_candidates = 0
+        for _, t in ipairs(tl) do
+            if is_text_sub(t) and t.id ~= sid then
+                second_candidates = second_candidates + 1
+                items[#items + 1] = { label = "Second: " .. track_name(t), detail = track_detail(t), dim = true, on = (sec == t.id), reopen = "cc", run = function() pick_secondary(t) end }
+            end
+        end
+        if second_candidates == 0 then
+            items[#items + 1] = { label = "Add an external subtitle file to use as the second track", dim = true, reopen = "cc",
+                run = function() mp.commandv("script-message", "lumina-sub-add-second") end }
+        end
+        items[#items + 1] = { label = "Add external file as second...", dim = true, reopen = "cc",
+            run = function() mp.commandv("script-message", "lumina-sub-add-second") end }
+        items[#items + 1] = { label = "Find second subtitle online...", dim = true,
+            run = function() mp.commandv("script-message", "lumina-subs-second") end }
+        if sid and sec then
+            items[#items + 1] = { label = "Swap main and second", dim = true, reopen = "cc", run = swap_dual }
         end
         items[#items + 1] = { label = "Search OpenSubtitles", dim = true, run = function() mp.commandv("script-message", "lumina-subs") end }
         items[#items + 1] = { label = "Choose from all matches...", dim = true, run = function() mp.commandv("script-message", "lumina-subs-pick") end }
@@ -1210,11 +1284,30 @@ local function panel_rows(tab)
         head("Embedded Tracks")
         item("None", "", not sid, function() mp.set_property("sid", "no") end)
         for _, t in ipairs(tl) do
-            if t.type == "sub" and not t.external then item(track_name(t), track_detail(t), sid == t.id, function() mp.set_property_number("sid", t.id) end) end
+            if t.type == "sub" and not t.external then item(track_name(t), track_detail(t), sid == t.id, function() pick_primary(t) end) end
         end
         head("External Tracks", "add")
         for _, t in ipairs(tl) do
-            if t.type == "sub" and t.external then item(track_name(t), track_detail(t), sid == t.id, function() mp.set_property_number("sid", t.id) end) end
+            if t.type == "sub" and t.external then item(track_name(t), track_detail(t), sid == t.id, function() pick_primary(t) end) end
+        end
+        head("Second Track")
+        local sec = mp.get_property_native("secondary-sid")
+        item("Off", "", not sec, clear_secondary)
+        local second_candidates = 0
+        for _, t in ipairs(tl) do
+            if is_text_sub(t) and t.id ~= sid then
+                second_candidates = second_candidates + 1
+                item(track_name(t), track_detail(t), sec == t.id, function() pick_secondary(t) end)
+            end
+        end
+        if second_candidates == 0 then
+            item("Add an external subtitle file to use as the second track", "", false,
+                function() mp.commandv("script-message", "lumina-sub-add-second") end)
+        end
+        btn("Add external file as second", msg("lumina-sub-add-second"))
+        btn("Find second subtitle online", msg("lumina-subs-second"))
+        if sid and sec then
+            btn("Swap main and second", swap_dual)
         end
         head("Appearance")
         val("Delay", function() return signed(num("sub-delay"), "s") end, "sub-delay", 0.1)
@@ -2007,7 +2100,42 @@ local function update_sub_probe()
     end
     mp.commandv("script-message", "lumina-sub-track")
 end
+
 mp.observe_property("sid", "native", update_sub_probe)
+-- Dual subtitles: tell the host when the pair or its visibility changes, however it changed
+-- (menu, key, host restore), so it can remember the pair and re-check bidi. Debounced, so the
+-- clear-then-set steps of a swap report only the final pair, never the transient empty slot.
+-- The host answers by saving, not by setting properties, so this cannot loop.
+local dual_timer = nil
+local function notify_dual_state()
+    if dual_timer then dual_timer:kill() end
+    dual_timer = mp.add_timeout(0.08, function()
+        dual_timer = nil
+        local sid = mp.get_property_native("sid")
+        local sec = mp.get_property_native("secondary-sid")
+        local vis = mp.get_property("secondary-sub-visibility") or "yes"
+        mp.commandv("script-message", "lumina-dual-state",
+            sid and tostring(sid) or "no", sec and tostring(sec) or "no", vis)
+    end)
+end
+mp.observe_property("secondary-sid", "native", notify_dual_state)
+mp.observe_property("secondary-sub-visibility", "string", notify_dual_state)
+mp.observe_property("sid", "native", notify_dual_state)
+-- A track arriving (cached or launch external subtitle) can complete a remembered pair that
+-- could not be restored at file load. Report only when the set of tracks changes, not when a
+-- selection flag flips, so the host re-applying the pair does not retrigger this.
+local track_signature = nil
+mp.observe_property("track-list", "native", function(_, tl)
+    local parts = {}
+    for _, t in ipairs(tl or {}) do
+        parts[#parts + 1] = t.type .. ":" .. t.id .. ":" .. (t["external-filename"] or "")
+    end
+    local sig = table.concat(parts, "|")
+    if sig == track_signature then return end
+    local first = track_signature == nil
+    track_signature = sig
+    if not first then mp.commandv("script-message", "lumina-tracks-changed") end
+end)
 mp.observe_property("sub-text", "string", function(_, text)
     if not sub_probe or sub_samples >= 20 or not text or text == "" then return end
     if not text:find("[\214-\219\221\239]") then return end

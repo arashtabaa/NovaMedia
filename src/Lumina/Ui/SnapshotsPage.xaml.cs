@@ -8,13 +8,14 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using Lumina.Library;
+using Lumina.Settings;
 using Lumina.Snapshots;
 using Lumina.Ui;
 
 namespace Lumina;
 
 /// <summary>
-/// The Snapshots section: every saved moment in justified cinematic rows, searchable by title and dialogue,
+/// The Snapshots section: every saved moment as a Resume-sized card, searchable by title and dialogue,
 /// with a large view whose main action goes back to the scene. Capture and playback stay in MainWindow;
 /// this page owns the gallery itself and asks through events.
 /// </summary>
@@ -22,13 +23,19 @@ public partial class SnapshotsPage : UserControl
 {
     public event Action<Db.Snapshot>? PlayRequested;
     public event Action<string>? Notify;
+    /// <summary>A moment was deleted, favorited or relinked: the Home row must not go stale.</summary>
+    public event Action? Changed;
+
+    public bool IsLightboxOpen => Lightbox.Visibility == Visibility.Visible;
+    public bool IsMenuOpen => LbMenu.IsOpen;
 
     /// <summary>True for a moment that must stay hidden (its source is in a locked folder).</summary>
     public Func<Db.Snapshot, bool>? IsHidden { get; set; }
 
+    /// <summary>True for a library path inside a locked folder: never attached by matching.</summary>
+    public Func<string, bool>? IsLockedPath { get; set; }
+
     const int BatchSize = 120;
-    const double TargetRowHeight = 190;
-    const double Gap = 10;
 
     List<Db.Snapshot> _all = new();          // recorded moments whose picture is on disk
     List<Db.Snapshot> _flat = new();         // what is shown, in display order (the lightbox walks this)
@@ -45,7 +52,10 @@ public partial class SnapshotsPage : UserControl
     Point _dragStart;
     SnapshotLightboxLogic.Zoom _dragZoom;
     int _lightboxSeq;
-    readonly System.Windows.Threading.DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
+    long? _pendingMomentId;
+    int _pendingSeq;
+    double? _loadedAspect;
+    long _loadedAspectFor = -1;
     readonly System.Windows.Threading.DispatcherTimer _resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
 
     public SnapshotsPage()
@@ -61,8 +71,10 @@ public partial class SnapshotsPage : UserControl
                 Render(keepScroll: true);
             }
         };
+        bool byTitle = SnapshotGalleryLogic.GroupingDefault(AppSettings.Get("snapshots.grouping")) == "by-title";
+        GroupByTitle.IsChecked = byTitle;
+        GroupAll.IsChecked = !byTitle;
         PreviewKeyDown += OnPageKey;
-        _idleTimer.Tick += (_, _) => { _idleTimer.Stop(); FadeChrome(show: false); };
         Stage.SizeChanged += (_, _) => { LayoutPhoto(); ApplyZoom(); };
     }
 
@@ -71,6 +83,7 @@ public partial class SnapshotsPage : UserControl
     /// <summary>Opens the gallery, optionally filtered to one title (the details page shelf and the player menu land here).</summary>
     public void Open(string? titleFilter = null)
     {
+        _pendingMomentId = null;
         if (titleFilter != null)
         {
             _quietSearch = true;
@@ -82,32 +95,89 @@ public partial class SnapshotsPage : UserControl
         _ = ReloadAsync();
     }
 
-    public void Refresh() => _ = ReloadAsync();
+    public void Refresh()
+    {
+        _pendingMomentId = null;
+        _ = ReloadAsync();
+    }
 
-    async Task ReloadAsync()
+    /// <summary>Opens the gallery straight into one moment's large view (the Home snapshots row lands here).
+    /// Filters are cleared first, or a leftover search could hide the very moment asked for.</summary>
+    public void OpenMoment(long momentId)
+    {
+        _quietSearch = true;
+        SearchBox.Text = "";
+        _quietSearch = false;
+        SearchHint.Visibility = Visibility.Visible;
+        ChipAll.IsChecked = true;
+        // Grouping keeps the user's remembered choice; opening one moment must not flatten the gallery.
+        _shownCount = BatchSize;
+        _ = ReloadAsync(momentId);
+    }
+
+    async Task ReloadAsync(long? pendingMomentId = null)
     {
         var seq = ++_reloadSeq;
-        var folder = SnapshotCaptureSettings.FromSettings().Folder;
-        var (visible, folderMissing) = await Task.Run(() =>
+        _pendingMomentId = pendingMomentId;
+        _pendingSeq = seq;
+        try
         {
-            bool missing = !Directory.Exists(folder);
-            // Recursive: flat snapshots and per-title subfolders both belong in the gallery.
-            var folderImages = missing
-                ? new List<(string, long)>()
-                : SnapshotGalleryLogic.ScanFolderImages(folder);
-            var (imports, vis) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
-            foreach (var (path, created) in imports)
+            var folder = SnapshotCaptureSettings.FromSettings().Folder;
+            var (visible, folderMissing) = await Task.Run(() =>
             {
-                var size = SnapshotImageInfo.SizeOf(path);
-                Db.AddSnapshot(path, null, null, null, null, null, null, null, null, null, created, size?.Width, size?.Height);
+                bool missing = !Directory.Exists(folder);
+                // Recursive: flat snapshots and per-title subfolders both belong in the gallery.
+                var folderImages = missing
+                    ? new List<(string, long)>()
+                    : SnapshotGalleryLogic.ScanFolderImages(folder);
+                var (imports, vis, upgrades) = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages);
+                foreach (var (path, created) in imports)
+                {
+                    var size = SnapshotImageInfo.SizeOf(path);
+                    // A name this app wrote still knows its moment (title, episode, scene time),
+                    // even when the record lives in another copy of the database. The source
+                    // file is not in the name, so there is still no Play from here. Insert-only:
+                    // a capture that recorded the same path first keeps its real facts.
+                    SnapshotNaming.TryParseName(path, out var parsed);
+                    Db.AddImportedSnapshot(path, parsed?.Title,
+                        parsed?.Season != null || parsed?.Episode != null ? "show" : parsed != null ? "movie" : null,
+                        parsed?.Year, parsed?.Season, parsed?.Episode, parsed?.PositionSec,
+                        created, size?.Width, size?.Height);
+                }
+                foreach (var (id, parsed) in upgrades)
+                    Db.UpgradeImportedSnapshot(id, parsed.Title,
+                        parsed.Season != null || parsed.Episode != null ? "show" : "movie",
+                        parsed.Year, parsed.Season, parsed.Episode, parsed.PositionSec);
+                // A moment that knows its title, episode and scene but not its file gets the
+                // file back when exactly one library item matches. Ambiguous or locked matches
+                // attach nothing. This runs on every load, so a title added to the library
+                // later completes its moments by itself.
+                var attachments = SnapshotGalleryLogic.LibraryAttachments(
+                    Db.Snapshots(), Db.List(), m => IsLockedPath?.Invoke(m.Path) == true);
+                foreach (var (id, source) in attachments) Db.AttachSnapshotSource(id, source);
+                if (imports.Count > 0 || upgrades.Count > 0 || attachments.Count > 0)
+                    vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
+                return (vis, missing);
+            });
+            if (seq != _reloadSeq) return;
+            _all = visible;
+            _folderMissing = folderMissing;
+            Render();
+            // The pending moment belongs to this reload alone: a newer Open or Refresh has
+            // already cleared it, and an older reload finishing late must not open anything.
+            if (_pendingSeq == seq && _pendingMomentId is { } pending)
+            {
+                _pendingMomentId = null;
+                if (_flat.FirstOrDefault(m => m.Id == pending) is { } moment) ShowLightbox(moment);
             }
-            if (imports.Count > 0) vis = SnapshotGalleryLogic.Reconcile(Db.Snapshots(), folderImages).Visible;
-            return (vis, missing);
-        });
-        if (seq != _reloadSeq) return;
-        _all = visible;
-        _folderMissing = folderMissing;
-        Render();
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            if (seq != _reloadSeq) return;
+            _pendingMomentId = null;
+            Lumina.Diagnostics.Log.Error("Snapshots could not be loaded", e);
+            Notify?.Invoke("Snapshots could not be loaded.");
+        }
     }
 
     // ---------- rendering ----------
@@ -131,7 +201,6 @@ public partial class SnapshotsPage : UserControl
         GroupsHost.Children.Clear();
         _tiles.Clear();
         _renderedWidth = GroupsHost.ActualWidth;
-        double avail = _renderedWidth > 200 ? _renderedWidth : 1100;
 
         int budget = _shownCount;
         foreach (var (heading, moments) in groups)
@@ -142,54 +211,28 @@ public partial class SnapshotsPage : UserControl
             if (heading != null)
                 GroupsHost.Children.Add(new TextBlock
                 {
-                    Text = heading,
+                    Text = SnapshotGalleryLogic.GroupHeading(heading, moments.Count),
                     Style = (Style)FindResource("Lumina.Text.Section"),
                     Margin = new Thickness(0, GroupsHost.Children.Count == 0 ? 0 : 26, 0, 12),
                 });
-            foreach (var row in JustifiedRows(take, avail))
+            // The Resume / library grid itself: fixed 320x180 cards in a JustifiedWrapPanel,
+            // never justified rows that stretch one moment across the page.
+            var panel = new JustifiedWrapPanel();
+            foreach (var moment in take)
             {
-                var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Gap) };
-                foreach (var (moment, w, h) in row)
-                {
-                    var tile = CreateTile(moment, w, h,
-                        onOpen: () => ShowLightbox(moment),
-                        onPlay: () => PlayRequested?.Invoke(moment),
-                        onFavorite: () => ToggleFavorite(moment),
-                        onDelete: () => DeleteMoment(moment));
-                    tile.Margin = new Thickness(0, 0, Gap, 0);
-                    _tiles[moment.Id] = tile;
-                    panel.Children.Add(tile);
-                }
-                GroupsHost.Children.Add(panel);
+                var tile = CreateTile(moment,
+                    onOpen: () => ShowLightbox(moment),
+                    onPlay: () => PlayRequested?.Invoke(moment),
+                    onFavorite: () => ToggleFavorite(moment),
+                    onDelete: () => DeleteMoment(moment));
+                _tiles[moment.Id] = tile;
+                panel.Children.Add(tile);
             }
+            GroupsHost.Children.Add(panel);
         }
 
         UpdateEmptyState(shown.Count);
         if (keepScroll) Scroller.ScrollToVerticalOffset(scroll);
-    }
-
-    /// <summary>Rows at each picture's real aspect ratio, scaled so every full row fills the width exactly.</summary>
-    static IEnumerable<List<(Db.Snapshot Moment, double W, double H)>> JustifiedRows(List<Db.Snapshot> moments, double avail)
-    {
-        var row = new List<Db.Snapshot>();
-        double aspectSum = 0;
-        foreach (var m in moments)
-        {
-            row.Add(m);
-            aspectSum += Math.Clamp(m.Aspect, 0.5, 3.2);
-            double height = (avail - Gap * row.Count) / aspectSum;
-            if (height <= TargetRowHeight)
-            {
-                yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
-                row = new List<Db.Snapshot>();
-                aspectSum = 0;
-            }
-        }
-        if (row.Count > 0)
-        {
-            double height = Math.Min(TargetRowHeight, (avail - Gap * row.Count) / Math.Max(aspectSum, 0.1));
-            yield return row.Select(x => (x, Math.Clamp(x.Aspect, 0.5, 3.2) * height, height)).ToList();
-        }
     }
 
     void UpdateEmptyState(int shownCount)
@@ -206,12 +249,12 @@ public partial class SnapshotsPage : UserControl
         else if (_all.Count == 0)
         {
             EmptyTitle.Text = "No snapshots yet";
-            EmptyBody.Text = "While a video plays, press S or the camera button in the player controls. The moment lands here with its title, scene time and dialogue, and one click takes you back to it.";
+            EmptyBody.Text = "While a video plays, press Ctrl+S or the camera button in the player controls. The moment lands here with its title, scene time and dialogue, and one click takes you back to it.";
         }
         else if (ChipFavorites.IsChecked == true && SearchBox.Text.Trim().Length == 0)
         {
             EmptyTitle.Text = "No favorites yet";
-            EmptyBody.Text = "Star a snapshot and it will wait for you here.";
+            EmptyBody.Text = "Hover a snapshot and tap its star, or open it and add it to favorites from its menu; it will wait for you here.";
         }
         else
         {
@@ -222,142 +265,241 @@ public partial class SnapshotsPage : UserControl
 
     // ---------- tiles ----------
 
-    /// <summary>One moment as a tile. Shared with the details page shelf.</summary>
-    public static Border CreateTile(Db.Snapshot moment, double width, double height,
-        Action onOpen, Action onPlay, Action onFavorite, Action? onDelete = null)
+    /// <summary>
+    /// One moment as a card copied from the Resume / Continue watching tile (Lumina.HeroCard
+    /// inside Lumina.Card.Item): 320x180 art, radius 14, the same clip, gradient, accent-gradient
+    /// ring, 52px circular translucent play button with a white glyph, caption below the card,
+    /// whole-card scale 1.035 and lift -4 over 0.35s, art scale 1.04 over 0.6s, both with the
+    /// HeroCard spline. The only addition is the hover star at the top left, with no box behind it.
+    /// </summary>
+    public static Border CreateTile(Db.Snapshot moment,
+        Action onOpen, Action onPlay, Action? onFavorite = null, Action? onDelete = null)
     {
-        var image = new Image { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
-        _ = LoadThumbAsync(image, moment.ImagePath, 640);
+        double cardW = ResourceDouble("Lumina.Size.HeroW", 320);
+        double cardH = ResourceDouble("Lumina.Size.HeroH", 180);
+        double radius = ResourceDouble("Lumina.RadiusValue.Surface", 14);
 
-        var overlay = new Border
+        var artScale = new ScaleTransform(1, 1);
+        var artBrush = new ImageBrush { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top };
+        _ = LoadThumbAsync(source => artBrush.ImageSource = source, moment.ImagePath, 640);
+        var art = new Border
         {
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Padding = new Thickness(12, 26, 12, 10),
-            Opacity = 0,
+            CornerRadius = new CornerRadius(radius),
+            Background = artBrush,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = artScale,
+        };
+
+        var artGrid = new Grid { Height = cardH };
+        var clipped = new Grid();
+        clipped.Clip = new RectangleGeometry(new Rect(0, 0, cardW, cardH), radius, radius);
+        var surface = new Border
+        {
+            CornerRadius = new CornerRadius(radius),
+            BorderThickness = new Thickness(1),
+        };
+        surface.SetResourceReference(Border.BackgroundProperty, "Lumina.Brush.Surface");
+        surface.SetResourceReference(Border.BorderBrushProperty, "Lumina.Brush.Border");
+        clipped.Children.Add(surface);
+        clipped.Children.Add(art);
+        artGrid.Children.Add(clipped);
+
+        // HeroCard's exact bottom gradient; it does not change on hover.
+        var gradient = new Border
+        {
+            CornerRadius = new CornerRadius(radius),
             IsHitTestVisible = false,
             Background = new LinearGradientBrush(
                 new GradientStopCollection
                 {
-                    new(Colors.Transparent, 0),
-                    new(Color.FromArgb(0xD9, 0, 0, 0), 1),
+                    new GradientStop(Color.FromArgb(0x00, 0, 0, 0), 0.55),
+                    new GradientStop(Color.FromArgb(0xB3, 0, 0, 0), 1),
                 }, new Point(0, 0), new Point(0, 1)),
         };
-        var overlayText = new StackPanel();
-        overlayText.Children.Add(new TextBlock
+        artGrid.Children.Add(gradient);
+
+        var playIcon = new Wpf.Ui.Controls.SymbolIcon
         {
-            Text = moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath),
-            Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 14,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        var sub = string.Join("  ·  ", new[] { moment.Sub, moment.PositionSec is { } p ? MediaItem.Clock(p) : "" }
-            .Where(s => s.Length > 0));
-        if (sub.Length > 0)
-            overlayText.Children.Add(new TextBlock { Text = sub, Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)), FontSize = 12 });
-        if (!string.IsNullOrWhiteSpace(moment.Dialogue))
-            overlayText.Children.Add(new TextBlock
-            {
-                Text = moment.Dialogue.Trim(), Foreground = Brushes.White, FontSize = 12.5,
-                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 36,
-                FlowDirection = TextDirection.For(moment.Dialogue),
-            });
-        overlay.Child = overlayText;
-
-        var grid = new Grid();
-        grid.Children.Add(image);
-        grid.Children.Add(overlay);
-
-        if (moment.PositionSec is { } pos)
-        {
-            var chip = new Border
-            {
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 8, 8, 0), Padding = new Thickness(7, 2, 7, 3),
-                CornerRadius = new CornerRadius(999), Background = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)),
-                IsHitTestVisible = false,
-                Child = new TextBlock { Text = MediaItem.Clock(pos), Foreground = Brushes.White, FontSize = 11 },
-            };
-            grid.Children.Add(chip);
-        }
-
+            Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 22,
+            Foreground = Brushes.White, Margin = new Thickness(3, 0, 0, 0),
+        };
         var play = new Button
         {
-            Width = 46, Height = 46, Opacity = 0,
+            Width = 52, Height = 52, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand, Focusable = false,
-            Style = TryStyle("Lumina.Btn.Glass"),
-            Content = new Wpf.Ui.Controls.SymbolIcon { Symbol = Wpf.Ui.Controls.SymbolRegular.Play24, Filled = true, FontSize = 20, Foreground = Brushes.White },
+            Cursor = Cursors.Hand, Focusable = true, Foreground = Brushes.White,
+            Style = TryStyle("Lumina.Btn.PlayGlyph"),
+            Content = playIcon,
+            Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed,
+            IsHitTestVisible = false,
         };
         System.Windows.Automation.AutomationProperties.SetName(play, "Play from here");
-        play.Visibility = moment.CanReturn ? Visibility.Visible : Visibility.Collapsed;
         play.Click += (_, e) => { e.Handled = true; onPlay(); };
-        grid.Children.Add(play);
+        artGrid.Children.Add(play);
 
-        var star = new Button
+        bool favorite = moment.Favorite;
+        var starIcon = new Wpf.Ui.Controls.SymbolIcon
         {
-            Width = 34, Height = 34, Opacity = moment.Favorite ? 1 : 0,
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = false,
-            Style = TryStyle("Lumina.Btn.Glass"),
-            Content = new Wpf.Ui.Controls.SymbolIcon
+            Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = favorite, FontSize = 20,
+            Foreground = favorite ? new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)) : Brushes.White,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect
             {
-                Symbol = Wpf.Ui.Controls.SymbolRegular.Star24, Filled = moment.Favorite, FontSize = 17,
-                Foreground = moment.Favorite ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White,
+                Color = Colors.Black, BlurRadius = 6, ShadowDepth = 1, Opacity = 0.65,
             },
         };
-        System.Windows.Automation.AutomationProperties.SetName(star, moment.Favorite ? "Remove from favorites" : "Add to favorites");
-        star.Click += (_, e) => { e.Handled = true; onFavorite(); };
-        grid.Children.Add(star);
+        var star = new Button
+        {
+            Width = 34, Height = 34, Opacity = 0, Padding = new Thickness(0), MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 8, 0, 0), Cursor = Cursors.Hand, Focusable = true,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            Style = TryStyle("Lumina.Btn.StarGlyph"),
+            Content = starIcon,
+            ToolTip = favorite ? "Favorited" : "Add to favorites",
+            Visibility = onFavorite != null ? Visibility.Visible : Visibility.Collapsed,
+            IsHitTestVisible = false,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
+        star.Click += (_, e) =>
+        {
+            e.Handled = true;
+            favorite = !favorite;
+            starIcon.Filled = favorite;
+            starIcon.Foreground = favorite ? new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)) : Brushes.White;
+            star.ToolTip = favorite ? "Favorited" : "Add to favorites";
+            System.Windows.Automation.AutomationProperties.SetName(star, favorite ? "Remove from favorites" : "Add to favorites");
+            onFavorite?.Invoke();
+        };
+        artGrid.Children.Add(star);
 
+        var ring = new Border
+        {
+            CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(2),
+            BorderBrush = Brushes.Transparent, IsHitTestVisible = false,
+        };
+        artGrid.Children.Add(ring);
+
+        // Caption below the card, HeroCard's place and style; title, episode and scene time once.
+        string caption = string.Join("  ·  ", new[]
+            {
+                moment.Title ?? Path.GetFileNameWithoutExtension(moment.ImagePath),
+                moment.Sub,
+                moment.PositionSec is { } pos ? MediaItem.Clock(pos) : "",
+            }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var captionBlock = new TextBlock
+        {
+            Text = caption,
+            Style = TryStyle("Lumina.Text.Caption"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(2, 10, 2, 0),
+        };
+
+        var card = new StackPanel { Width = cardW, Background = Brushes.Transparent };
+        card.Children.Add(artGrid);
+        card.Children.Add(captionBlock);
+
+        var cardScale = new ScaleTransform(1, 1);
+        var cardLift = new TranslateTransform(0, 0);
         var tile = new Border
         {
-            Width = width, Height = height, CornerRadius = new CornerRadius(14),
-            Background = new SolidColorBrush(Color.FromRgb(0x16, 0x16, 0x1E)),
-            BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent,
-            Child = grid, Focusable = true, Cursor = Cursors.Hand, Tag = moment,
+            Width = cardW, Background = Brushes.Transparent,
+            Child = card, Focusable = true, Cursor = Cursors.Hand, Tag = moment,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new TransformGroup { Children = { cardScale, cardLift } },
+            // Lumina.Card.Item's footprint: content margin 4, item margin right 6, bottom 10.
+            Margin = new Thickness(4, 4, 10, 14),
         };
-        void Clip() => tile.Clip = new RectangleGeometry(new Rect(0, 0, tile.Width, tile.Height), 14, 14);
-        Clip();
-        tile.SizeChanged += (_, _) => Clip();
         System.Windows.Automation.AutomationProperties.SetName(tile,
             (moment.Title ?? "Snapshot") + (moment.PositionSec is { } pp ? " at " + MediaItem.Clock(pp) : ""));
 
+        bool revealed = false;
         void Reveal(bool on)
         {
-            overlay.Opacity = on ? 1 : 0;
+            if (revealed == on) return;
+            revealed = on;
+            play.IsHitTestVisible = on;
+            star.IsHitTestVisible = on;
+            // HeroCard setters are instant: ring and play glyph appear with hover, no fade.
             play.Opacity = on ? 1 : 0;
-            if (!moment.Favorite) star.Opacity = on ? 1 : 0;
-            image.RenderTransform = on ? new ScaleTransform(1.03, 1.03) : Transform.Identity;
+            star.Opacity = on ? 1 : 0;
+            if (on) ring.SetResourceReference(Border.BorderBrushProperty, "Lumina.Brush.AccentGradient");
+            else { ring.ClearValue(Border.BorderBrushProperty); ring.BorderBrush = Brushes.Transparent; }
+            Panel.SetZIndex(tile, on ? 10 : 0);
+            bool animate = SystemParameters.ClientAreaAnimation;
+            void Anim(DependencyObject target, DependencyProperty property, double to, double ms)
+            {
+                if (!animate)
+                {
+                    if (target is IAnimatable a) a.BeginAnimation(property, null);
+                    target.SetValue(property, to);
+                    return;
+                }
+                var anim = new DoubleAnimationUsingKeyFrames();
+                anim.KeyFrames.Add(new SplineDoubleKeyFrame(to,
+                    KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), new KeySpline(0.16, 1, 0.3, 1)));
+                ((IAnimatable)target).BeginAnimation(property, anim);
+            }
+            // Lumina.Card.Item whole-card motion, then HeroCard art motion.
+            Anim(cardScale, ScaleTransform.ScaleXProperty, on ? 1.035 : 1, 350);
+            Anim(cardScale, ScaleTransform.ScaleYProperty, on ? 1.035 : 1, 350);
+            Anim(cardLift, TranslateTransform.YProperty, on ? -4 : 0, 350);
+            Anim(artScale, ScaleTransform.ScaleXProperty, on ? 1.04 : 1, 600);
+            Anim(artScale, ScaleTransform.ScaleYProperty, on ? 1.04 : 1, 600);
+        }
+        tile.Resources["ResetHover"] = (Action)(() => Reveal(false));
+        bool KeyboardMode() => Window.GetWindow(tile) is { } w && FocusMode.GetKeyboard(w);
+        // Keyboard focus reveals exactly like hover, but only in keyboard mode: a mouse click
+        // that hands the tile focus must not leave the hover state stuck on.
+        foreach (var btn in new[] { play, star })
+        {
+            btn.GotKeyboardFocus += (_, _) => { if (KeyboardMode()) Reveal(true); };
+            btn.LostKeyboardFocus += (_, _) =>
+            {
+                if (!tile.IsMouseOver && !(tile.IsKeyboardFocusWithin && KeyboardMode())) Reveal(false);
+            };
         }
         tile.MouseEnter += (_, _) => Reveal(true);
-        tile.MouseLeave += (_, _) => { if (!tile.IsKeyboardFocused) Reveal(false); };
-        tile.GotKeyboardFocus += (_, _) =>
+        tile.MouseLeave += (_, _) =>
         {
-            Reveal(true);
-            tile.BorderBrush = (Brush?)Application.Current.TryFindResource("Lumina.Brush.Accent") ?? Brushes.White;
+            if (!(tile.IsKeyboardFocusWithin && KeyboardMode())) Reveal(false);
         };
-        tile.LostKeyboardFocus += (_, _) => { Reveal(false); tile.BorderBrush = Brushes.Transparent; };
+        tile.GotKeyboardFocus += (_, _) => { if (KeyboardMode()) Reveal(true); };
+        tile.LostKeyboardFocus += (_, _) =>
+        {
+            if (!tile.IsMouseOver) Reveal(false);
+        };
         tile.MouseLeftButtonUp += (_, e) =>
         {
-            // The play and star buttons sit on the tile; their clicks are theirs, not an open.
             for (var d = e.OriginalSource as DependencyObject; d != null && d != tile; d = VisualTreeHelper.GetParent(d))
                 if (d is Button) return;
+            Reveal(false);   // never carry the hover state into the large view and back
             onOpen();
         };
         tile.KeyDown += (_, e) =>
         {
-            if (e.Key is Key.Enter or Key.Space) { e.Handled = true; onOpen(); }
+            if (e.OriginalSource is Button) return;
+            if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Reveal(false); onOpen(); }
             else if (e.Key == Key.Delete && onDelete != null) { e.Handled = true; onDelete(); }
         };
         return tile;
     }
 
+    /// <summary>Hover chrome off, for navigation away from a tile and back.</summary>
+    public static void ResetHover(Border? tile)
+    {
+        if (tile?.Resources["ResetHover"] is Action reset) reset();
+    }
+
     static Style? TryStyle(string key) => Application.Current.TryFindResource(key) as Style;
 
-    static async Task LoadThumbAsync(Image image, string path, int maxWidth)
+    static double ResourceDouble(string key, double fallback) =>
+        Application.Current.TryFindResource(key) is double value ? value : fallback;
+
+    static async Task LoadThumbAsync(Action<ImageSource> apply, string path, int maxWidth)
     {
         var loaded = await Task.Run(() =>
             Conv.SharedImage.Convert(path, typeof(ImageSource), maxWidth, CultureInfo.InvariantCulture) as ImageSource);
-        if (loaded != null) image.Source = loaded;
+        if (loaded != null) apply(loaded);
     }
 
     public bool FocusFirstTile()
@@ -376,7 +518,13 @@ public partial class SnapshotsPage : UserControl
         Render();
     }
 
-    void OnFilterChanged(object sender, RoutedEventArgs e) { _shownCount = BatchSize; Render(); }
+    void OnFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender == GroupAll) AppSettings.Set("snapshots.grouping", "all");
+        else if (sender == GroupByTitle) AppSettings.Set("snapshots.grouping", "by-title");
+        _shownCount = BatchSize;
+        Render();
+    }
     void OnSortChanged(object sender, SelectionChangedEventArgs e) { if (IsLoaded) Render(); }
 
     void OnOpenFolder(object sender, RoutedEventArgs e)
@@ -398,6 +546,7 @@ public partial class SnapshotsPage : UserControl
     void ReplaceLocal(Db.Snapshot updated)
     {
         _all = _all.Select(m => m.Id == updated.Id ? updated : m).ToList();
+        _flat = _flat.Select(m => m.Id == updated.Id ? updated : m).ToList();
         if (_lightboxMoment?.Id == updated.Id) _lightboxMoment = updated;
     }
 
@@ -406,8 +555,11 @@ public partial class SnapshotsPage : UserControl
         var updated = moment with { Favorite = !moment.Favorite };
         Db.SetSnapshotFavorite(moment.Id, updated.Favorite);
         ReplaceLocal(updated);
-        Render(keepScroll: true);
+        // From a tile the star already flipped in place; a full re-render would drop the hover
+        // state under the mouse. The favorites filter and the large view still re-render at once.
+        if (ChipFavorites.IsChecked == true || Lightbox.Visibility == Visibility.Visible) Render(keepScroll: true);
         if (Lightbox.Visibility == Visibility.Visible) FillLightbox(updated, keepZoom: true);
+        Changed?.Invoke();
     }
 
     void DeleteMoment(Db.Snapshot moment)
@@ -418,7 +570,7 @@ public partial class SnapshotsPage : UserControl
             return;
         if (!RecycleFile(moment.ImagePath))
         {
-            Notify?.Invoke("The snapshot file could not be deleted.");
+            Notify?.Invoke("The snapshot could not be moved to the Recycle Bin, so it was kept.");
             return;
         }
         Db.DeleteSnapshot(moment.Id);
@@ -431,6 +583,7 @@ public partial class SnapshotsPage : UserControl
             if (_flat.Count == 0) CloseLightbox();
             else ShowLightbox(_flat[Math.Clamp(index, 0, _flat.Count - 1)]);
         }
+        Changed?.Invoke();
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -443,7 +596,8 @@ public partial class SnapshotsPage : UserControl
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHFileOperation(ref ShFileOp op);
 
-    /// <summary>To the Recycle Bin, never a silent permanent delete. Falls back to a plain delete only if the shell refuses.</summary>
+    /// <summary>To the Recycle Bin, or not at all: a shell refusal keeps the file and is reported,
+    /// never a silent permanent delete behind the user's back.</summary>
     static bool RecycleFile(string path)
     {
         try
@@ -455,9 +609,7 @@ public partial class SnapshotsPage : UserControl
                 From = path + "\0\0",
                 Flags = 0x40 | 0x10 | 0x400, // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI
             };
-            if (SHFileOperation(ref op) == 0 && !File.Exists(path)) return true;
-            File.Delete(path);
-            return !File.Exists(path);
+            return SHFileOperation(ref op) == 0 && !File.Exists(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
@@ -466,10 +618,10 @@ public partial class SnapshotsPage : UserControl
 
     void ShowLightbox(Db.Snapshot moment)
     {
+        foreach (var tile in _tiles.Values) ResetHover(tile);
         _lightboxMoment = moment;
         Lightbox.Visibility = Visibility.Visible;
         FillLightbox(moment);
-        ShowChrome();
         if (LbPlay.Visibility == Visibility.Visible) LbPlay.Focus();
         else CloseBtn.Focus();
     }
@@ -482,7 +634,6 @@ public partial class SnapshotsPage : UserControl
         bool imageThere = File.Exists(moment.ImagePath);
         LbNoImage.Visibility = imageThere ? Visibility.Collapsed : Visibility.Visible;
         LightboxImage.Source = null;
-        BackdropImage.Source = null;
         if (imageThere) _ = LoadLightboxAsync(moment, seq);
         LayoutPhoto();
         ApplyZoom();
@@ -505,21 +656,36 @@ public partial class SnapshotsPage : UserControl
         bool sourceGone = moment.CanReturn && !File.Exists(moment.SourcePath);
         LbPlay.Visibility = moment.CanReturn && !sourceGone ? Visibility.Visible : Visibility.Collapsed;
         LbLocate.Visibility = sourceGone ? Visibility.Visible : Visibility.Collapsed;
-        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone);
+        // A known scene with no source file: say why matching did not attach one (ambiguous,
+        // not in the library, locked), instead of a generic unknown. No scene is an import.
+        bool knowsScene = !moment.CanReturn && moment.PositionSec != null && !string.IsNullOrWhiteSpace(moment.Title);
+        SnapshotGalleryLogic.LibraryMatchStatus? match = null;
+        if (knowsScene)
+        {
+            try
+            {
+                match = SnapshotGalleryLogic.MatchLibrary(
+                    new ParsedSnapshotName(moment.Title!.Trim(), moment.Year, moment.Season,
+                        moment.Episode, moment.PositionSec, null),
+                    Db.List(), m => IsLockedPath?.Invoke(m.Path) == true).Status;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException) { }
+        }
+        var note = SnapshotLightboxLogic.OverlayNote(moment.CanReturn, sourceGone, knowsScene, match);
         LbMissing.Visibility = note != null ? Visibility.Visible : Visibility.Collapsed;
         LbMissing.Text = note ?? "";
-        LbFavoriteIcon.Filled = moment.Favorite;
-        LbFavoriteIcon.Foreground = moment.Favorite
-            ? new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x4B)) : Brushes.White;
-        System.Windows.Automation.AutomationProperties.SetName(LbFavorite,
-            moment.Favorite ? "Remove from favorites" : "Add to favorites");
-        LbFavorite.ToolTip = moment.Favorite ? "Favorited" : "Favorite";
+        LbFavorite.Header = moment.Favorite ? "Remove from favorites" : "Add to favorites";
         int i = _flat.FindIndex(m => m.Id == moment.Id);
         PrevBtn.Visibility = i > 0 ? Visibility.Visible : Visibility.Collapsed;
         NextBtn.Visibility = i >= 0 && i < _flat.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
-        LbCounter.Text = SnapshotLightboxLogic.Counter(i, _flat.Count);
-        LbCounterChip.Visibility = _flat.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        BuildFilmstrip(i);
+        // Stepping can collapse the very button that had focus (Prev at the first moment, Play
+        // for an import): hand focus to a visible control instead of dropping it entirely.
+        if (Keyboard.FocusedElement is FrameworkElement focused && Lightbox.IsAncestorOf(focused)
+            && focused.Visibility != Visibility.Visible)
+        {
+            if (LbPlay.Visibility == Visibility.Visible) LbPlay.Focus();
+            else CloseBtn.Focus();
+        }
     }
 
     async Task LoadLightboxAsync(Db.Snapshot moment, int seq)
@@ -528,10 +694,19 @@ public partial class SnapshotsPage : UserControl
             Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 2560, CultureInfo.InvariantCulture) as ImageSource);
         if (seq != _lightboxSeq) return;
         if (main == null) LbNoImage.Visibility = Visibility.Visible;
-        else LightboxImage.Source = main;
-        var backdrop = await Task.Run(() =>
-            Conv.SharedImage.Convert(moment.ImagePath, typeof(ImageSource), 640, CultureInfo.InvariantCulture) as ImageSource);
-        if (seq == _lightboxSeq) BackdropImage.Source = backdrop;
+        else
+        {
+            LightboxImage.Source = main;
+            // The loaded bitmap is the truth about the picture's shape; the recorded size can
+            // be missing or stale, and a wrong aspect would stretch the photo.
+            if (main is BitmapSource bmp && bmp.PixelHeight > 0)
+            {
+                _loadedAspect = (double)bmp.PixelWidth / bmp.PixelHeight;
+                _loadedAspectFor = moment.Id;
+                LayoutPhoto();
+                ApplyZoom();
+            }
+        }
     }
 
     /// <summary>Restrained crossfade between moments, following the app motion tokens; instant when Windows animation is off.</summary>
@@ -549,12 +724,13 @@ public partial class SnapshotsPage : UserControl
     void LayoutPhoto()
     {
         if (_lightboxMoment is not { } m || Stage.ActualWidth < 50 || Stage.ActualHeight < 50) return;
-        double aspect = Math.Clamp(m.Aspect, 0.2, 5);
+        double aspect = Math.Clamp(_loadedAspectFor == m.Id && _loadedAspect is { } loaded ? loaded : m.Aspect, 0.2, 5);
         _fitW = Math.Min(Stage.ActualWidth, Stage.ActualHeight * aspect);
         _fitH = _fitW / aspect;
         PhotoFrame.Width = _fitW;
         PhotoFrame.Height = _fitH;
         PhotoInner.Clip = new RectangleGeometry(new Rect(0, 0, _fitW, _fitH), 14, 14);
+        LbInfo.Width = SnapshotLightboxLogic.InfoWidth(_fitW, Stage.ActualWidth);
     }
 
     void ApplyZoom()
@@ -567,71 +743,6 @@ public partial class SnapshotsPage : UserControl
         Stage.Cursor = _zoom.IsFit ? Cursors.Arrow : _dragging ? Cursors.SizeAll : Cursors.Hand;
     }
 
-    void BuildFilmstrip(int current)
-    {
-        LbStrip.Children.Clear();
-        var (start, count) = SnapshotLightboxLogic.FilmstripWindow(_flat.Count, current);
-        LbStripHost.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        for (int k = start; k < start + count; k++)
-        {
-            var moment = _flat[k];
-            bool isCurrent = k == current;
-            var image = new Image { Stretch = Stretch.UniformToFill };
-            _ = LoadThumbAsync(image, moment.ImagePath, 320);
-            var thumb = new Border
-            {
-                Width = 96, Height = 54, Margin = new Thickness(4, 0, 4, 0),
-                CornerRadius = new CornerRadius(10), ClipToBounds = true,
-                Background = (Brush?)FindResource("Lumina.Brush.Surface") ?? Brushes.Black,
-                BorderThickness = new Thickness(2),
-                BorderBrush = isCurrent
-                    ? (Brush?)FindResource("Lumina.Brush.Accent") ?? Brushes.White
-                    : Brushes.Transparent,
-                Opacity = isCurrent ? 1 : 0.55,
-                Cursor = Cursors.Hand, Child = image, Tag = moment,
-                ToolTip = SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath),
-            };
-            thumb.Clip = new RectangleGeometry(new Rect(0, 0, 96, 54), 10, 10);
-            System.Windows.Automation.AutomationProperties.SetName(thumb,
-                "Snapshot " + (k + 1) + ": " + SnapshotLightboxLogic.OverlayTitle(moment.Title, moment.ImagePath));
-            thumb.MouseEnter += (_, _) => thumb.Opacity = 1;
-            thumb.MouseLeave += (_, _) => thumb.Opacity = isCurrent ? 1 : 0.55;
-            thumb.MouseLeftButtonUp += (_, e) => { e.Handled = true; FillLightbox(moment); ShowChrome(); };
-            LbStrip.Children.Add(thumb);
-        }
-    }
-
-    // ---------- chrome fade, like the player ----------
-
-    UIElement[] ChromeElements => new UIElement[] { PrevBtn, NextBtn, CloseBtn, LbCounterChip, LbActions, LbStripHost };
-
-    void ShowChrome()
-    {
-        FadeChrome(show: true);
-        _idleTimer.Stop();
-        if (Lightbox.Visibility == Visibility.Visible) _idleTimer.Start();
-    }
-
-    void FadeChrome(bool show)
-    {
-        // Never hide controls from someone navigating by keyboard.
-        if (!show && Lightbox.IsKeyboardFocusWithin) return;
-        foreach (var el in ChromeElements)
-        {
-            el.IsHitTestVisible = show;
-            if (!SystemParameters.ClientAreaAnimation) { el.Opacity = show ? 1 : 0; continue; }
-            el.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(show ? 1 : 0, new Duration(TimeSpan.FromMilliseconds(200))));
-        }
-    }
-
-    void OnLightboxMouseMove(object sender, MouseEventArgs e) => ShowChrome();
-    void OnLightboxMouseLeave(object sender, MouseEventArgs e) { _idleTimer.Stop(); FadeChrome(show: false); }
-
-    void OnDeleteHover(object sender, MouseEventArgs e) =>
-        LbDeleteIcon.Foreground = (Brush?)FindResource("Lumina.Brush.Danger") ?? Brushes.White;
-    void OnDeleteLeave(object sender, MouseEventArgs e) => LbDeleteIcon.Foreground = Brushes.White;
-
     // ---------- zoom and pan ----------
 
     void OnStageWheel(object sender, MouseWheelEventArgs e)
@@ -641,7 +752,6 @@ public partial class SnapshotsPage : UserControl
             p.X - Stage.ActualWidth / 2, p.Y - Stage.ActualHeight / 2,
             _fitW, _fitH, Stage.ActualWidth, Stage.ActualHeight);
         ApplyZoom();
-        ShowChrome();
         e.Handled = true;
     }
 
@@ -701,10 +811,14 @@ public partial class SnapshotsPage : UserControl
 
     void CloseLightbox()
     {
-        _idleTimer.Stop();
         _zoom = SnapshotLightboxLogic.Zoom.Fit;
         Lightbox.Visibility = Visibility.Collapsed;
-        if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)) tile.Focus();
+        foreach (var t in _tiles.Values) ResetHover(t);
+        // Focus returns to the tile only for keyboard users; for the mouse it would leave
+        // the hover chrome stuck on a tile the pointer is not over.
+        if (_lightboxMoment is { } m && _tiles.TryGetValue(m.Id, out var tile)
+            && Window.GetWindow(this) is { } w && FocusMode.GetKeyboard(w)) tile.Focus();
+        else Keyboard.ClearFocus();
         _lightboxMoment = null;
     }
 
@@ -712,10 +826,14 @@ public partial class SnapshotsPage : UserControl
     {
         if (_lightboxMoment is not { } m) return;
         int i = _flat.FindIndex(x => x.Id == m.Id) + dir;
-        if (i >= 0 && i < _flat.Count) { FillLightbox(_flat[i]); ShowChrome(); }
+        if (i >= 0 && i < _flat.Count) FillLightbox(_flat[i]);
     }
 
-    void OnLightboxBackdrop(object sender, MouseButtonEventArgs e) => CloseLightbox();
+    void OnMore(object sender, RoutedEventArgs e)
+    {
+        LbMenu.PlacementTarget = LbMore;
+        LbMenu.IsOpen = true;
+    }
     void OnCloseLightbox(object sender, RoutedEventArgs e) => CloseLightbox();
     void OnPrev(object sender, RoutedEventArgs e) => StepLightbox(-1);
     void OnNext(object sender, RoutedEventArgs e) => StepLightbox(1);
@@ -737,8 +855,9 @@ public partial class SnapshotsPage : UserControl
                 Clipboard.SetImage(bmp);
                 Notify?.Invoke("Snapshot copied.");
             }
+            else Notify?.Invoke("The snapshot could not be copied.");
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException or IOException or ArgumentException)
         {
             Notify?.Invoke("The snapshot could not be copied.");
         }
@@ -746,7 +865,20 @@ public partial class SnapshotsPage : UserControl
 
     void OnReveal(object sender, RoutedEventArgs e)
     {
-        if (_lightboxMoment is { } m) Lumina.Windows.Explorer.Reveal(m.ImagePath);
+        if (_lightboxMoment is not { } m) return;
+        try
+        {
+            if (!Lumina.Windows.Explorer.CanReveal(m.ImagePath))
+            {
+                Notify?.Invoke("The snapshot file is not there right now.");
+                return;
+            }
+            Lumina.Windows.Explorer.Reveal(m.ImagePath);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Notify?.Invoke("The snapshot folder could not be opened.");
+        }
     }
 
     void OnFavorite(object sender, RoutedEventArgs e)
@@ -773,14 +905,39 @@ public partial class SnapshotsPage : UserControl
         ReplaceLocal(updated);
         Render(keepScroll: true);
         FillLightbox(updated);
+        Changed?.Invoke();
     }
 
     // ---------- keyboard ----------
 
+    /// <summary>Esc in the large view: reset zoom first, then close. True when it was consumed.</summary>
+    public bool HandleEscape()
+    {
+        if (!IsLightboxOpen || LbMenu.IsOpen) return false;
+        if (!_zoom.IsFit) { _zoom = SnapshotLightboxLogic.Zoom.Fit; ApplyZoom(); }
+        else CloseLightbox();
+        return true;
+    }
+
     void OnPageKey(object sender, KeyEventArgs e)
     {
+        if (LbMenu.IsOpen) return;   // keys belong to the overflow menu while it is up
         if (Lightbox.Visibility == Visibility.Visible)
         {
+            if (e.Key == Key.Tab)
+            {
+                // Focus stays inside the large view while it is open.
+                var stops = new FrameworkElement[] { PrevBtn, NextBtn, CloseBtn, LbLocate, LbPlay, LbMore }
+                    .Where(b => b.Visibility == Visibility.Visible && b.IsEnabled).ToList();
+                if (stops.Count > 0)
+                {
+                    int at = stops.FindIndex(b => b.IsKeyboardFocused);
+                    bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+                    stops[at < 0 ? 0 : (at + (back ? stops.Count - 1 : 1)) % stops.Count].Focus();
+                }
+                e.Handled = true;
+                return;
+            }
             switch (e.Key)
             {
                 case Key.Escape:
@@ -790,6 +947,7 @@ public partial class SnapshotsPage : UserControl
                 case Key.Left: StepLightbox(-1); e.Handled = true; break;
                 case Key.Right: StepLightbox(1); e.Handled = true; break;
                 case Key.Delete: if (_lightboxMoment is { } m) DeleteMoment(m); e.Handled = true; break;
+                case Key.F: if (_lightboxMoment is { } fav) ToggleFavorite(fav); e.Handled = true; break;
             }
             return;
         }
@@ -817,13 +975,13 @@ public partial class SnapshotsPage : UserControl
     int NearestInRow(int index, int dir)
     {
         if (!_tiles.TryGetValue(_flat[index].Id, out var from)) return -1;
-        var fromPos = from.TranslatePoint(new Point(from.Width / 2, from.Height / 2), GroupsHost);
+        var fromPos = from.TranslatePoint(new Point(from.ActualWidth / 2, from.ActualHeight / 2), GroupsHost);
         int best = -1;
         double bestScore = double.MaxValue;
         for (int i = 0; i < _flat.Count; i++)
         {
             if (i == index || !_tiles.TryGetValue(_flat[i].Id, out var tile)) continue;
-            var pos = tile.TranslatePoint(new Point(tile.Width / 2, tile.Height / 2), GroupsHost);
+            var pos = tile.TranslatePoint(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2), GroupsHost);
             double dy = (pos.Y - fromPos.Y) * dir;
             if (dy < 20) continue;
             double score = dy * 4 + Math.Abs(pos.X - fromPos.X);

@@ -11,8 +11,72 @@ public sealed class MpvHost : HwndHost
     static extern IntPtr CreateWindowEx(int exStyle, string cls, string name, int style,
         int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassEx(ref WndClassEx wc);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateSolidBrush(int color);
 
     const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPCHILDREN = 0x02000000;
+
+    delegate IntPtr HostWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    static int _eraseColorRef = 0x1B1513;   // #13151B shipped dark page, as COLORREF 0x00BBGGRR
+    static readonly HostWndProc HostProc = (h, m, w, l) =>
+    {
+        if (m == 0x0014)   // WM_ERASEBKGND: paint the exact theme page colour, nothing else
+        {
+            GetClientRect(h, out var rect);
+            var brush = CreateSolidBrush(_eraseColorRef);
+            FillRect(w, ref rect, brush);
+            DeleteObject(brush);
+            return new IntPtr(1);
+        }
+        return DefWindowProc(h, m, w, l);
+    };
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern int FillRect(IntPtr dc, ref Rect rect, IntPtr brush);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    static bool _classTried;
+    static bool _classReady;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WndClassEx
+    {
+        public uint Size, Style;
+        public IntPtr WndProc;
+        public int ClsExtra, WndExtra;
+        public IntPtr Instance, Icon, Cursor, Background;
+        public string? MenuName, ClassName;
+        public IntPtr IconSm;
+    }
+
+    /// <summary>
+    /// The stock "static" class erases white, which flashed for a frame before mpv painted its
+    /// first picture. Our own class erases with the exact theme page background (dark blue-grey
+    /// #13151B in the shipped dark theme, not pure black), so the gap between creating the hwnd
+    /// and the first frame is the same colour as the page it replaced. The brush follows theme
+    /// changes: each new host re-points the class background before its window is created.
+    /// </summary>
+    static string HostClass(System.Windows.Media.Color bg)
+    {
+        _eraseColorRef = bg.R | (bg.G << 8) | (bg.B << 16);   // COLORREF is 0x00BBGGRR
+        if (!_classTried)
+        {
+            _classTried = true;
+            var brush = CreateSolidBrush(_eraseColorRef);
+            var wc = new WndClassEx
+            {
+                Size = (uint)Marshal.SizeOf<WndClassEx>(),
+                WndProc = Marshal.GetFunctionPointerForDelegate(HostProc),
+                Instance = GetModuleHandle(null),
+                Background = brush,
+                ClassName = "NovaMediaMpvHost",
+            };
+            _classReady = RegisterClassEx(ref wc) != 0;
+        }
+        return _classReady ? "NovaMediaMpvHost" : "static";
+    }
+
 
     public IntPtr Hwnd { get; private set; }
 
@@ -56,8 +120,7 @@ public sealed class MpvHost : HwndHost
 
     protected override HandleRef BuildWindowCore(HandleRef parent)
     {
-        // "static" is a stock window class, so no RegisterClass boilerplate.
-        Hwnd = CreateWindowEx(0, "static", "", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+        Hwnd = CreateWindowEx(0, HostClass(Lumina.Themes.ThemeManager.CurrentBackground), "", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
             0, 0, 16, 16, parent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         return new HandleRef(this, Hwnd);
     }
