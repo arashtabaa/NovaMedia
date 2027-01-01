@@ -1,3 +1,4 @@
+using Lumina.LanguageLab;
 using Lumina.Settings;
 using Lumina.Voice;
 using Xunit;
@@ -161,5 +162,87 @@ public class VoiceTests
         Assert.Equal("Show Nova", Assert.Single(migrated, c => c.Target == "app-fullscreen").Phrase);
         Assert.Equal("Hide Nova", Assert.Single(migrated, c => c.Target == "minimize-app").Phrase);
         Assert.Equal("Show TV Shows", Assert.Single(migrated, c => c.Target == "nav-shows").Phrase);
+    }
+
+    [Fact]
+    public void TinyAsrIsDefaultVoiceEngineWithVoskFallback()
+    {
+        Assert.Equal("tinyasr", Catalog.Find("voice.engine")!.Default);
+        Assert.Equal("en", Catalog.Find("voice.language")!.Default);
+        Assert.Equal("tinyasr", VoiceService.NormalizeEngine(null));
+        Assert.Equal("tinyasr", VoiceService.NormalizeEngine("something-else"));
+        Assert.Equal("vosk", VoiceService.NormalizeEngine("VOSK"));
+    }
+
+    [Fact]
+    public void TinyAsrMatchingIsRobustInPushToTalkAndStrictWhenAlwaysListening()
+    {
+        var cmds = VoiceCommands.Defaults.Concat(VoiceCommands.DefaultAppCommands).ToList();
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("Pause.", cmds, "en", openMode: false)?.Phrase);
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("please pause the movie", cmds, "en", openMode: false)?.Phrase);
+        Assert.Equal("Volume Up", VoiceCommands.MatchTinyAsr("volume app", cmds, "en", openMode: false)?.Phrase);
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("pause", cmds, "en", openMode: true)?.Phrase);
+        // Film dialogue must not drive the player in always-listening mode.
+        Assert.Null(VoiceCommands.MatchTinyAsr("we should pause the movie", cmds, "en", openMode: true));
+        Assert.Null(VoiceCommands.MatchTinyAsr("volume app", cmds, "en", openMode: true));
+        // Partials only fire on an exact complete phrase.
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("pause", cmds, "en", openMode: false, partial: true)?.Phrase);
+        Assert.Null(VoiceCommands.MatchTinyAsr("pau", cmds, "en", openMode: false, partial: true));
+        Assert.Null(VoiceCommands.MatchTinyAsr("please pause the movie", cmds, "en", openMode: false, partial: true));
+    }
+
+    [Fact]
+    public void TinyAsrPersianCommandsMatchBuiltInAliasesAndCustomPhrases()
+    {
+        var cmds = VoiceCommands.Defaults.Concat(VoiceCommands.DefaultAppCommands).ToList();
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("توقف", cmds, "fa", openMode: false)?.Phrase);
+        Assert.Equal("Play", VoiceCommands.MatchTinyAsr("ادامه بده", cmds, "fa", openMode: false)?.Phrase);
+        Assert.Equal("Fullscreen", VoiceCommands.MatchTinyAsr("تمام صفحه", cmds, "fa", openMode: true)?.Phrase);
+        Assert.Equal("Volume Up", VoiceCommands.MatchTinyAsr("صدا رو زیاد کن", cmds, "fa", openMode: false)?.Phrase);
+        Assert.Equal("nav-settings", VoiceCommands.MatchTinyAsr("تنظیمات رو نشان بده", cmds, "fa", openMode: false)?.Target);
+        // Arabic-letter spelling folds to the Persian form.
+        Assert.Equal("Pause", VoiceCommands.MatchTinyAsr("توقف", cmds, "fa", openMode: false)?.Phrase);
+        Assert.Equal("یک", VoiceCommands.Normalize("يك"));
+        var custom = new[] { new VoiceCommand("چراغ ها", VoiceActionKind.App, "theme-dark", true) };
+        Assert.Equal("theme-dark", VoiceCommands.MatchTinyAsr("چراغ‌ها", custom, "fa", openMode: false)?.Target);
+        Assert.Contains("توقف", VoiceCommands.BuildTinyAsrContext(cmds, "fa"));
+        Assert.DoesNotContain("توقف", VoiceCommands.BuildTinyAsrContext(cmds, "en"));
+    }
+
+    [Fact]
+    public void TinyAsrModelCacheReusesLanguageLabDownloads()
+    {
+        Assert.Same(LanguageLabAssets.TinyAsrEnglish, TinyAsrModelCache.AssetForLanguage("en"));
+        Assert.Same(LanguageLabAssets.TinyAsrEnglish, TinyAsrModelCache.AssetForLanguage(null));
+        Assert.Same(LanguageLabAssets.TinyAsrPersian, TinyAsrModelCache.AssetForLanguage("fa"));
+        Assert.Equal(LanguageLabAssets.PathFor(LanguageLabAssets.TinyAsrEnglish),
+            LanguageLabAssets.PathFor(TinyAsrModelCache.AssetForLanguage("en")));
+        Assert.Equal("fa", TinyAsrModelCache.NormalizeLanguage("FA"));
+        Assert.Equal("en", TinyAsrModelCache.NormalizeLanguage("de"));
+    }
+
+    [Fact]
+    public void TinyAsrSessionEventsParseCommitPartialAndEndOfTurn()
+    {
+        var committed = new List<string>();
+        var events = TinyAsrCommandSession.ParseEvents(
+            """[{"type":"partial","open":[{"text":"Vol"}],"tail":[]},{"type":"commit","words":[{"text":"Volume"},{"text":"Up."}]},{"type":"eou","at":1.2,"p":0.93}]""",
+            committed);
+        Assert.Equal(3, events.Count);
+        Assert.Equal("partial", events[0].Kind);
+        Assert.Equal("Volume Up.", events[1].Text);
+        Assert.Equal(0.93, events[2].EndOfTurnProbability);
+        Assert.Equal(new[] { "Volume", "Up." }, committed);
+    }
+
+    [Fact]
+    public void Pcm16ConversionMatchesTinyAsrFloatRange()
+    {
+        var bytes = new byte[] { 0x00, 0x00, 0xFF, 0x7F, 0x00, 0x80 };
+        var samples = VoiceService.Pcm16ToFloat(bytes, bytes.Length);
+        Assert.Equal(3, samples.Length);
+        Assert.Equal(0f, samples[0]);
+        Assert.True(samples[1] > 0.99f);
+        Assert.Equal(-1f, samples[2]);
     }
 }

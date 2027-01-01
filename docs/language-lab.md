@@ -19,6 +19,13 @@ Settings, Controls.
   correct, missed, or substituted, the words tinyasr actually heard, and your timing next to
   the actor's.
 - **Previous / Next line** move through the subtitle without leaving the dialog.
+- **Voice commands with tinyasr**: Settings, Voice now defaults to the tinyasr engine.
+  English commands use the same 33 MB pack as shadowing, so nothing downloads twice.
+  Switch **Command language** to Persian to use the Persian pack with built-in phrases such as
+  توقف، پخش، ادامه بده، تمام صفحه، صدا زیاد and تنظیمات رو نشان بده; custom Persian phrases saved
+  in the command lists work too. Push-to-talk and Always listening keep their existing modes,
+  microphone choice, sensitivity, custom commands and aliases. Vosk stays selectable as the
+  fallback engine for comparison.
 
 ## Honest limits
 
@@ -27,8 +34,11 @@ Settings, Controls.
 - Hy-MT2 is a strong offline translator, not a human subtitler. Idioms are handled with scene
   context, but expect an occasional literal line.
 - On CPU, translation of one line takes seconds. On a Vulkan GPU it is much faster.
-- Vosk still handles voice commands in this preview; tinyasr is used only for shadowing
-  scores. Replacing Vosk for commands needs a separate accuracy and false-trigger test.
+- tinyasr voice commands are context-biased toward the enabled command phrases. Push-to-talk
+  may fire on an exact partial phrase for low latency; Always listening waits for a committed
+  phrase or a confident end of turn and requires the whole utterance to be the command, so film
+  dialogue containing a command word should not drive the player. Real-microphone accuracy and
+  false-trigger behaviour still need testing on the target PC; Vosk remains the fallback.
 - The expected subtitle line is not fed to tinyasr as recognition context. That keeps the
   score honest, although rare names may be heard less accurately.
 - Recording is capped at 60 seconds.

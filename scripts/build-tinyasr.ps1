@@ -41,7 +41,7 @@ Copy-Item (Join-Path $work "LICENSE") (Join-Path $dest "tinyasr-LICENSE.txt") -F
 $built = Join-Path $dest "tinyasr.dll"
 $handle = [System.Runtime.InteropServices.NativeLibrary]::Load((Resolve-Path $built).Path)
 try {
-    foreach ($export in @("tinyasr_version", "tinyasr_load_file", "tinyasr_file_new", "tinyasr_file_push", "tinyasr_file_next")) {
+    foreach ($export in @("tinyasr_version", "tinyasr_load_file", "tinyasr_file_new", "tinyasr_file_push", "tinyasr_file_next", "tinyasr_session_new", "tinyasr_session_push", "tinyasr_session_finish", "tinyasr_session_set_context", "tinyasr_session_free")) {
         $address = [IntPtr]::Zero
         if (-not [System.Runtime.InteropServices.NativeLibrary]::TryGetExport($handle, $export, [ref]$address) -or $address -eq [IntPtr]::Zero) {
             throw "tinyasr.dll does not export $export"

@@ -4047,7 +4047,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 break;
             case "interface.homeSize": case "interface.homeGenreSize": ApplyHomeSize(); break;
             case "interface.bannerHeight": FitBillboard(); break;
-            case "voice.enabled": case "voice.mode": case "voice.pttKey": case "voice.sensitivity": case "voice.commands": case "voice.appCommands": ApplyVoiceSettings(); break;
+            case "voice.enabled": case "voice.engine": case "voice.language": case "voice.mode": case "voice.pttKey": case "voice.sensitivity": case "voice.commands": case "voice.appCommands": ApplyVoiceSettings(); break;
             case "voice.micIndex": ApplyVoiceSettings(); _micMonitor.SwitchDeviceIfRunning(SelectedMicIndex()); break;
             case "interface.librarySort": case "interface.libraryView": case "interface.gridSize": ApplyLibraryView(); if (_page == Page.Library) RenderLibrary(); break;
             case "general.jumpList": if (!AppSettings.Bool(key)) Db.KvDelete("recent_files"); RebuildJumpList(); break;
@@ -6806,6 +6806,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (string.IsNullOrWhiteSpace(pttKey)) pttKey = "v";
         var mic = SelectedMicIndex();
         var sensitivity = (int)Math.Clamp(AppSettings.Num("voice.sensitivity"), 0, 100);
+        var engine = Lumina.Voice.VoiceService.NormalizeEngine(AppSettings.Get("voice.engine"));
+        var language = AppSettings.Get("voice.language") == "fa" ? "fa" : "en";
         var appCmds = Lumina.Voice.VoiceCommands.ParseApp(AppSettings.Get("voice.appCommands"));
         var playerCmds = Lumina.Voice.VoiceCommands.Parse(AppSettings.Get("voice.commands"));
         var cmds = appCmds.Concat(playerCmds).ToList();
@@ -6813,8 +6815,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             System.IO.Path.Combine(AppContext.BaseDirectory, "voice-model"),
             OnVoiceCommand,
             listening => Dispatcher.BeginInvoke(() => { if (listening) ShowGlobalToast("Listening...", 1500, FloatingToast.ToastKind.Listening); }),
-            err => Dispatcher.BeginInvoke(() => ShowGlobalToast(err, 4000, FloatingToast.ToastKind.Error)));
-        _voice.ApplyConfig(new Lumina.Voice.VoiceService.Config(enabled, mode, pttKey, mic, cmds, sensitivity));
+            err => Dispatcher.BeginInvoke(() => ShowGlobalToast(err, 4000, FloatingToast.ToastKind.Error)),
+            status => Dispatcher.BeginInvoke(() => ShowGlobalToast(status, 2500)));
+        _voice.ApplyConfig(new Lumina.Voice.VoiceService.Config(enabled, mode, pttKey, mic, cmds, sensitivity, engine, language));
     }
 
     void OnVoiceCommand(Lumina.Voice.VoiceCommand cmd)

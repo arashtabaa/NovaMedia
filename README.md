@@ -17,7 +17,7 @@
   <a href="LICENSE"><img alt="Licence: GPL-3.0-or-later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue"></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%201809%2B%20x64-0078D4">
   <img alt=".NET 10 Self-Contained" src="https://img.shields.io/badge/.NET-10%20Self--Contained-512BD4">
-  <img alt="100% Offline Voice Control" src="https://img.shields.io/badge/Voice-100%25%20Offline%20(Vosk)-A855F7">
+  <img alt="100% Offline Voice Control" src="https://img.shields.io/badge/Voice-100%25%20Offline%20(tinyasr)-A855F7">
 </p>
 
 <p align="center">
@@ -95,7 +95,7 @@ Every movie and series gets a full backdrop, logo, summary, ratings, cast & crew
 
 ### 3. 100% Offline Voice Control (`Nova ...`)
 
-Powered by **Vosk + NAudio**, speech recognition runs **100% offline** on your PC — zero cloud, zero audio ever leaves your computer. It stays completely off until you enable it in **Quick Setup** or **Settings → Voice**.
+Powered by **tinyasr + NAudio** (Vosk remains a selectable fallback), speech recognition runs **100% offline** on your PC in English or Persian — zero cloud, zero audio ever leaves your computer. The tinyasr language pack downloads once and is shared with Language Lab. It stays completely off until you enable it in **Quick Setup** or **Settings → Voice**.
 
 - **Two listening modes:** **Push to talk** (hold a global hotkey) or **Always listening** (continuous listening with pre-roll buffering).
 - **Manual microphone tuning:** adjust **Microphone sensitivity** directly and use the live **Listen** toggle to hear your mic while calibrating.

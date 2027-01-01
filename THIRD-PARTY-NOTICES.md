@@ -17,13 +17,13 @@ If you received a Lumina binary, you may ask for the corresponding source of eve
 
 ## Downloaded on first use (Language Lab)
 
-These are not in the installer. Nova Media downloads them into its cache folder the first time you use Language Lab, verifies a pinned SHA-256, and then works offline.
+These are not in the installer. Nova Media downloads them into its cache folder the first time you use Language Lab or tinyasr voice commands, verifies a pinned SHA-256, and then works offline.
 
 | Component | Used for | Licence |
 |---|---|---|
 | [Hy-MT2-1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) Q4_K_M GGUF model (Tencent) | offline translation of subtitle lines into Persian | Apache-2.0 |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13865 Windows Vulkan and CPU builds | runs the Hy-MT2 model locally on GPU or CPU | MIT |
-| [tinyasr](https://github.com/dkaraush/tinyasr) library and language packs (English/Russian/Ukrainian and Persian) | offline speech recognition for shadowing scores | Apache-2.0; models trained primarily on [YODAS](https://github.com/espnet/yodas) (CC BY 3.0) |
+| [tinyasr](https://github.com/dkaraush/tinyasr) library and language packs (English/Russian/Ukrainian and Persian) | offline speech recognition for voice commands and shadowing scores | Apache-2.0; models trained primarily on [YODAS](https://github.com/espnet/yodas) (CC BY 3.0) |
 | [Silero VAD](https://github.com/snakers4/silero-vad) model | voice activity detection for tinyasr | MIT |
 
 ## Web services (used only if you configure them)

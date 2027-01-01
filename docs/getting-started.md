@@ -7,7 +7,7 @@ Download from the [latest release](https://github.com/prof-javad/NovaMedia/relea
 - **`NovaMedia-<version>-win-x64-setup.exe`**: a per-user installer. It needs no administrator rights and defaults to `%LOCALAPPDATA%\Programs\Nova Media` (you can change the folder during setup). Uninstalling asks whether to keep your library and settings.
 - **`NovaMedia-<version>-win-x64-portable.zip`**: unzip anywhere (extracts cleanly into a `Nova Media` folder). A file named `portable.txt` sits next to `NovaMedia.exe`, keeping everything (settings, library, artwork cache) in a `data` folder beside it.
 
-Requirements: Windows 10 version 1809 or newer, 64-bit. The .NET 10 runtime, `libmpv`, and the offline Vosk voice model are included in both.
+Requirements: Windows 10 version 1809 or newer, 64-bit. The .NET 10 runtime, `libmpv`, and the offline voice model is included; the tinyasr language pack downloads once on first use and is shared with Language Lab.
 
 The installer is not code-signed yet. Windows SmartScreen will say "Windows protected your PC": choose **More info**, then **Run anyway**. Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
@@ -17,7 +17,7 @@ The installer is not code-signed yet. Windows SmartScreen will say "Windows prot
 
 1. **Library:** Choose the folder or network share (`\\nas\media`) where your films and shows live. Nova Media only reads it.
 2. **Player:** Use the built-in `libmpv` player or pick an auto-detected external player (with **Browse...** if needed).
-3. **Voice:** Optionally enable 100% offline voice control (`Nova ...`), pick your microphone, and choose Push-to-Talk or Open listening.
+3. **Voice:** Optionally enable 100% offline voice control, pick the tinyasr engine and English or Persian command language, pick your microphone, and choose Push-to-Talk or Open listening. Vosk remains a fallback engine.
 4. **Keys & Subtitles:** Paste optional free keys for artwork, ratings, and subtitles (TMDB, OMDb, OpenSubtitles, Subsource), choose your subtitle source and languages, and press **Test**.
 5. **Theme:** Pick Dark, Light, **Neon Aurora**, or Match Windows.
 

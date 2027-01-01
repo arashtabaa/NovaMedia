@@ -1,6 +1,6 @@
 name: Preview build (Language Lab)
 
-# Personal preview for Arash: Hy-MT2 offline translation + tinyasr shadowing.
+# Personal preview for Arash: Hy-MT2 offline translation + tinyasr shadowing and voice commands.
 # Lives on feature/language-lab-preview in the fork; not an upstream release.
 # No API keys are baked in. Models download on first use inside the app.
 
@@ -104,6 +104,9 @@ jobs:
           3. Play a film with an English subtitle and press Ctrl+L.
           4. Translate downloads Hy-MT2 (1.13 GB) plus the llama.cpp Vulkan runtime (31 MB) once, verifies SHA-256, then works offline. CPU runtime is the fallback.
           5. Record downloads the tinyasr English pack (33 MB) plus voice detector (2 MB) once, then scores your shadowing offline.
+          6. Voice commands: Settings, Voice, enable voice commands. Engine defaults to tinyasr; it reuses the same English pack, so no second download. Hold the push-to-talk key (default V) and say Pause, Play, Volume Up, Fullscreen, or Show Settings.
+          7. Persian commands: Settings, Voice, Command language = Persian. First use downloads the Persian pack (36 MB). Say توقف، پخش، ادامه بده، تمام صفحه، صدا زیاد، or تنظیمات رو نشان بده.
+          8. Compare engines: Settings, Voice, Voice engine = Vosk (fallback), then back to tinyasr. Test Always listening during film dialogue for false triggers.
           "@ | Set-Content publish/LANGUAGE-LAB-PREVIEW.txt -Encoding utf8
 
       - name: Zip the preview

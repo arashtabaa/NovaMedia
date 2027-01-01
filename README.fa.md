@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="مجوز GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue"></a>
   <img alt="ویندوز ۱۰ و ۱۱ ۶۴ بیتی" src="https://img.shields.io/badge/Windows-10%201809%2B%20x64-0078D4">
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10%20Self--Contained-512BD4">
-  <img alt="کنترل صوتی آفلاین" src="https://img.shields.io/badge/Voice-100%25%20Offline%20(Vosk)-A855F7">
+  <img alt="کنترل صوتی آفلاین" src="https://img.shields.io/badge/Voice-100%25%20Offline%20(tinyasr)-A855F7">
 </p>
 
 <p align="center">

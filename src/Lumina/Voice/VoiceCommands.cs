@@ -231,11 +231,26 @@ public static class VoiceCommands
     public static string Normalize(string? phrase)
     {
         if (string.IsNullOrWhiteSpace(phrase)) return "";
-        Span<char> buf = stackalloc char[phrase.Length];
+        var buf = new char[phrase.Length];
         int n = 0;
         bool prevSpace = true;
-        foreach (var ch in phrase)
+        foreach (var raw in phrase)
         {
+            // Fold Arabic/Persian variants and digits so a Persian command typed with Arabic
+            // letters, a ZWNJ, or Persian digits matches what tinyasr hears.
+            var ch = raw switch
+            {
+                'ي' or 'ى' => 'ی',
+                'ك' => 'ک',
+                'ة' => 'ه',
+                'ؤ' => 'و',
+                'إ' or 'أ' or 'آ' => 'ا',
+                >= '۰' and <= '۹' => (char)('0' + raw - '۰'),
+                >= '٠' and <= '٩' => (char)('0' + raw - '٠'),
+                _ => raw,
+            };
+            if (ch is '\u064B' or '\u064C' or '\u064D' or '\u064E' or '\u064F' or '\u0650' or '\u0651' or '\u0652' or '\u0670' or '\u0640')
+                continue;
             if (char.IsLetterOrDigit(ch) || ch == '\'')
             {
                 buf[n++] = char.ToLowerInvariant(ch);
@@ -292,6 +307,139 @@ public static class VoiceCommands
                 return c;
         }
         return null;
+    }
+
+
+    // Built-in Persian spoken aliases. They let the Persian tinyasr pack drive the existing
+    // English-labelled commands without rewriting the user's saved command list. Custom Persian
+    // phrases saved in Settings match directly as well.
+    static readonly Dictionary<string, string[]> PersianAliasesByPhrase = new(StringComparer.Ordinal)
+    {
+        ["pause"] = new[] { "توقف", "مکث", "نگه دار", "وایسا" },
+        ["play"] = new[] { "پخش", "ادامه بده", "اجرا کن", "پلی" },
+        ["mute"] = new[] { "بی صدا", "صدا قطع", "ساکت" },
+        ["fullscreen"] = new[] { "تمام صفحه" },
+        ["back"] = new[] { "برگرد" },
+        ["skip forward"] = new[] { "جلو بزن", "برو جلو", "جلو" },
+        ["skip back"] = new[] { "عقب بزن", "برگرد عقب", "عقب" },
+        ["volume up"] = new[] { "صدا زیاد", "صدا را زیاد کن", "صدا رو زیاد کن", "بلندتر" },
+        ["volume down"] = new[] { "صدا کم", "صدا را کم کن", "صدا رو کم کن", "کمتر" },
+        ["next"] = new[] { "بعدی" },
+        ["previous"] = new[] { "قبلی" },
+        ["subtitle"] = new[] { "زیرنویس" },
+        ["audio"] = new[] { "صدا", "دوبله" },
+        ["stop"] = new[] { "ایست", "متوقف کن", "تمام کن" },
+    };
+
+    static readonly Dictionary<string, string[]> PersianAliasesByTarget = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["find-subtitles"] = new[] { "زیرنویس پیدا کن", "پیدا کردن زیرنویس" },
+        ["rescan"] = new[] { "اسکن کن", "دوباره اسکن کن" },
+        ["app-fullscreen"] = new[] { "نوا را نشان بده", "نوا رو نشان بده" },
+        ["continue-watching"] = new[] { "ادامه تماشا" },
+        ["theme-light"] = new[] { "تم روشن" },
+        ["theme-dark"] = new[] { "تم تیره", "تم تاریک" },
+        ["theme-neon"] = new[] { "تم نئون" },
+        ["nav-home"] = new[] { "کتابخانه را نشان بده", "کتابخانه رو نشان بده", "خانه را نشان بده" },
+        ["nav-movies"] = new[] { "فیلم ها را نشان بده", "فیلم ها رو نشان بده" },
+        ["nav-shows"] = new[] { "سریال ها را نشان بده", "سریال ها رو نشان بده" },
+        ["nav-unwatched"] = new[] { "ندیده ها را نشان بده", "ندیده ها رو نشان بده" },
+        ["nav-folders"] = new[] { "پوشه ها را نشان بده", "پوشه ها رو نشان بده" },
+        ["nav-playlists"] = new[] { "پلی لیست را نشان بده", "پلی لیست رو نشان بده" },
+        ["nav-settings"] = new[] { "تنظیمات را نشان بده", "تنظیمات رو نشان بده" },
+        ["quick-setup"] = new[] { "راه اندازی سریع را نشان بده" },
+        ["minimize-app"] = new[] { "نوا را پنهان کن", "نوا رو پنهان کن" },
+        ["play-random"] = new[] { "تصادفی پخش کن" },
+        ["watch-trailer"] = new[] { "تریلر را نشان بده", "تریلر رو نشان بده" },
+        ["close-trailer"] = new[] { "تریلر را ببند", "تریلر رو ببند" },
+    };
+
+    /// <summary>Every normalized phrase that may trigger a command in the chosen language.</summary>
+    public static IReadOnlyList<string> SpokenPhrases(VoiceCommand command, string? language)
+    {
+        var phrases = new List<string>();
+        var own = Normalize(command.Phrase);
+        if (own.Length > 0) phrases.Add(own);
+        if (ExtraAliases.TryGetValue(command.Target, out var extra)) phrases.AddRange(extra);
+        if (string.Equals(language, "fa", StringComparison.OrdinalIgnoreCase))
+        {
+            if (PersianAliasesByPhrase.TryGetValue(own, out var byPhrase)) phrases.AddRange(byPhrase.Select(Normalize));
+            if (PersianAliasesByTarget.TryGetValue(command.Target, out var byTarget)) phrases.AddRange(byTarget.Select(Normalize));
+        }
+        return phrases.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Context text fed to tinyasr so command words are biased, not free dictation.</summary>
+    public static string BuildTinyAsrContext(IEnumerable<VoiceCommand> commands, string? language) =>
+        string.Join("\n", commands.Where(c => c.Enabled)
+            .SelectMany(c => SpokenPhrases(c, language))
+            .Distinct(StringComparer.Ordinal));
+
+    static string StripFillers(string normalized, string? language)
+    {
+        var fillers = string.Equals(language, "fa", StringComparison.OrdinalIgnoreCase)
+            ? new HashSet<string> { "لطفا", "لطفاً", "نوا" }
+            : new HashSet<string> { "please", "nova", "hey", "ok", "okay" };
+        return string.Join(' ', normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => !fillers.Contains(Normalize(t))));
+    }
+
+    static int EditDistance(string a, string b)
+    {
+        var prev = new int[b.Length + 1];
+        var cur = new int[b.Length + 1];
+        for (int j = 0; j <= b.Length; j++) prev[j] = j;
+        for (int i = 1; i <= a.Length; i++)
+        {
+            cur[0] = i;
+            for (int j = 1; j <= b.Length; j++)
+                cur[j] = Math.Min(Math.Min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+            (prev, cur) = (cur, prev);
+        }
+        return prev[b.Length];
+    }
+
+    /// <summary>
+    /// Robust tinyasr command matching. Push-to-talk may contain a command inside a short
+    /// utterance and tolerates a small recognition error. Always-listening is deliberately
+    /// stricter: the whole utterance must be the command (exact, or one tiny unique near miss),
+    /// so film dialogue containing a command word does not drive the player. Partial results
+    /// only ever trigger on an exact complete phrase.
+    /// </summary>
+    public static VoiceCommand? MatchTinyAsr(string? recognizedText, IReadOnlyList<VoiceCommand> commands,
+        string? language, bool openMode, bool partial = false)
+    {
+        var norm = StripFillers(Normalize(recognizedText), language);
+        if (norm.Length == 0) return null;
+        var candidates = commands.Where(c => c.Enabled)
+            .Select(c => (Command: c, Phrases: SpokenPhrases(c, language)))
+            .Where(x => x.Phrases.Count > 0).ToList();
+
+        foreach (var (command, phrases) in candidates)
+            if (phrases.Contains(norm, StringComparer.Ordinal)) return command;
+        if (partial) return null;
+
+        if (!openMode)
+        {
+            // "pause the movie please" after filler stripping still contains the command.
+            var contained = candidates
+                .Where(x => x.Phrases.Any(p => (" " + norm + " ").Contains(" " + p + " ", StringComparison.Ordinal)
+                    && norm.Split(' ').Length - p.Split(' ').Length <= 2))
+                .Select(x => x.Command).Distinct().ToList();
+            if (contained.Count == 1) return contained[0];
+        }
+
+        double threshold = openMode ? 0.92 : 0.80;
+        var scored = candidates.Select(x => (
+                Command: x.Command,
+                Score: x.Phrases.Max(p => 1.0 - (double)EditDistance(norm, p) / Math.Max(norm.Length, p.Length))))
+            .Where(x => x.Score >= threshold)
+            .OrderByDescending(x => x.Score).ToList();
+        if (scored.Count == 0) return null;
+        // A near miss must be unambiguous; two close commands mean the recognizer is unsure.
+        if (scored.Count > 1 && scored[0].Score - scored[1].Score < 0.08
+            && !ReferenceEquals(scored[0].Command, scored[1].Command)) return null;
+        return scored[0].Command;
     }
 
     /// <summary>Extracts the "text" or "partial" field from Vosk's JSON result without allocating a DOM tree.</summary>

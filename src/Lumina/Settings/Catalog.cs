@@ -162,7 +162,13 @@ public static class Catalog
 
         // ---------------- Voice ----------------
         Toggle("voice.enabled", "voice", "Voice control", "Enable voice commands", false,
-            "Off by default for privacy. Speech recognition runs 100% offline on your PC using the bundled Vosk model."),
+            "Off by default for privacy. Speech recognition runs 100% offline on your PC. tinyasr downloads its language pack once and shares it with Language Lab."),
+        Choice("voice.engine", "voice", "Voice control", "Voice engine", "tinyasr",
+            Ch("tinyasr|tinyasr (preview default)", "vosk|Vosk (fallback)"),
+            "tinyasr hears English or Persian commands and reuses the Language Lab model. Vosk is the older English-only engine, kept for comparison.", segmented: true),
+        Choice("voice.language", "voice", "Voice control", "Command language (tinyasr)", "en",
+            Ch("en|English", "fa|Persian"),
+            "Persian uses the Persian tinyasr pack with built-in Persian phrases such as توقف، پخش، تمام صفحه and صدا زیاد. Custom Persian phrases work too. Vosk always uses English.", segmented: true),
         Choice("voice.mode", "voice", "Voice control", "Listening mode", "ptt",
             Ch("ptt|Push to talk", "open|Always listening"),
             "Push to talk listens only while holding the key. Always listening listens continuously.", segmented: true),
