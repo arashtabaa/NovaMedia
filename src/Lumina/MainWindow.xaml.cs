@@ -967,7 +967,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SnapshotsPage.PlayRequested += PlayFromSnapshot;
         SnapshotsPage.Notify += text => ShowGlobalToast(text, 3500);
         SnapshotsPage.Changed += FillHomeSnapshots;   // gallery delete/favorite reaches the Home row
-        Closed += (_, _) => { DisposeIntro(); CancelDiscoverWarmUp(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
+        Closed += (_, _) => { DisposeIntro(); CancelDiscoverWarmUp(); FloatingToast.CloseCurrent(); DiscoverPage.Deactivate(); DiscoverDetailsPage.CancelAll(); Lumina.Themes.ThemeManager.ThemeChanged -= UpdateAurora; _auroraStory?.Stop(); _micMonitor.Dispose(); _voice?.Dispose(); _languageLabTranslator?.Dispose(); _tinyAsr?.Dispose(); _trailerOverlay?.Dispose(); LeaveMiniplayer(); RemoveTray(); SaveWindow(); _session?.Stop(); SaveVolume(); _mpv?.Dispose(); };
         // Swallow intro-skip clicks/keys (including release & auto-repeat) before any player/browse/shelf handler sees them.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(OnIntroPreviewMouseDown), handledEventsToo: true);
         AddHandler(PreviewMouseUpEvent, new MouseButtonEventHandler(OnIntroPreviewMouseUp), handledEventsToo: true);
@@ -4376,6 +4376,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         case "lumina-eof": AfterEnd(item); break;
                         case "lumina-jump": JumpToTime(m); break;
                         case "lumina-dialogue-search": _ = SearchDialogue(m); break;
+                        case "lumina-language-lab": _ = OpenLanguageLab(m); break;
                         case "lumina-info": ShowMediaInfo(m); break;
                         case "lumina-fx": if (a.Length > 1) FxCommand(a[1], a.Length > 2 ? a[2] : null); break;
                         case "lumina-audio-device": if (a.Length > 1) AppSettings.Set("audio.device", a[1]); break;
@@ -5853,6 +5854,105 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             m.ShowText(Timecode.Format(cue.Start) + "  " + cue.Text, 3000);
         }
         catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+    }
+
+
+    Lumina.LanguageLab.HyMt2Translator? _languageLabTranslator;
+    Lumina.LanguageLab.TinyAsrService? _tinyAsr;
+
+    /// <summary>
+    /// Ctrl+L Language Lab: pause on the current subtitle line, translate it offline with Hy-MT2,
+    /// or shadow it and score the attempt with tinyasr. Playback resumes only if it was playing.
+    /// </summary>
+    async Task OpenLanguageLab(Mpv m)
+    {
+        if (!AppSettings.Bool("languageLab.enabled")) { m.ShowText("Language Lab is off in Settings, Subtitles", 3500); return; }
+        bool wasPlaying;
+        double position;
+        try
+        {
+            wasPlaying = m.Get("pause") == "no";
+            position = double.TryParse(m.Get("time-pos"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var pos) ? pos : 0;
+            double subDelay = double.TryParse(m.Get("sub-delay"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 0;
+            position = Math.Max(0, position - subDelay);
+            if (wasPlaying) m.Set("pause", "yes");
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
+        try
+        {
+            DialogueSearch.SelectedSubtitle? selected;
+            try { selected = DialogueSearch.SelectedTrack(m); }
+            catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return; }
+            if (selected == null) { m.ShowText("Language Lab needs a subtitle track", 4000); return; }
+            if (selected.ExternalFile == null && EmbeddedSubtitles.IsImageCodec(selected.Hints.Codec))
+            { m.ShowText("That subtitle is image-based, so Language Lab has no line to practise", 4000); return; }
+            if (selected.ExternalFile == null && selected.MediaPath == null)
+            { m.ShowText("Language Lab needs a local video file for embedded subtitles", 4000); return; }
+            double? fps = double.TryParse(m.Get("container-fps"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var rate) && rate > 0 ? rate : null;
+            List<DialogueSearch.Cue>? cues;
+            try
+            {
+                cues = await Task.Run(() => selected.ExternalFile is { } file
+                    ? DialogueSearch.ParseFile(file, fps)
+                    : DialogueSearch.LoadEmbedded(selected.MediaPath!, selected.Hints));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+            { if (_mpv == m) m.ShowText("That subtitle could not be read", 3500); return; }
+            if (_mpv != m || cues == null || cues.Count == 0)
+            { if (_mpv == m) m.ShowText("No dialogue lines found for Language Lab", 3500); return; }
+            int current = 0;
+            for (int i = 0; i < cues.Count; i++)
+            {
+                if (position >= cues[i].Start && position <= cues[i].End) { current = i; break; }
+                if (cues[i].Start <= position) current = i;
+            }
+            var subtitleName = selected.ExternalFile is { } external
+                ? Path.GetFileName(external)
+                : selected.Hints.Title ?? selected.Hints.Lang ?? "Embedded subtitle";
+            if (selected.AutoPicked) subtitleName += " (auto-picked)";
+            _languageLabTranslator ??= new Lumina.LanguageLab.HyMt2Translator();
+            _tinyAsr ??= new Lumina.LanguageLab.TinyAsrService();
+            var translator = _languageLabTranslator;
+            var tinyAsr = _tinyAsr;
+            _micMonitor.Stop();
+            _voice?.Dispose(); _voice = null;
+            try
+            {
+            LanguageLabDialog.Show(this, cues, current, subtitleName, new LanguageLabDialog.Actions(
+                Translate: (before, line, after, progress, ct) => translator.TranslateAsync(before, line, after, progress, ct),
+                Score: async (samples, cue, progress, ct) =>
+                {
+                    var heard = await tinyAsr.TranscribeAsync(samples, "en", progress, ct);
+                    return Lumina.LanguageLab.ShadowingScore.Score(cue.Text, heard,
+                        Math.Max(0.1, cue.End - cue.Start));
+                },
+                Replay: cue =>
+                {
+                    if (_mpv != m) return;
+                    try
+                    {
+                        var subDelay = double.TryParse(m.Get("sub-delay"), System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 0;
+                        m.Command("seek", Math.Max(0, cue.Start + subDelay - 0.5).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
+                        m.Set("pause", "no");
+                        m.ShowText(cue.Text, 3000);
+                    }
+                    catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+                }), SelectedMicIndex());
+            }
+            finally { ApplyVoiceSettings(); }
+        }
+        finally
+        {
+            if (wasPlaying && _mpv == m)
+            {
+                try { m.Set("pause", "no"); }
+                catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { }
+            }
+        }
     }
 
     void RenderPlaylists()

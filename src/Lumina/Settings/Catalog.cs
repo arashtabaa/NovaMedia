@@ -313,6 +313,9 @@ public static class Catalog
         Slider("subtitles.dualSize", "subtitles", "Dual subtitles", "Second track size", 80, 40, 120, 5, "%",
             "Size of the second track relative to the main subtitle.", v => new[] { "secondary-sub-scale=" + (double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) / 100).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) }),
 
+        Toggle("languageLab.enabled", "subtitles", "Language Lab", "Enable Language Lab (Ctrl+L)", true,
+            "Translate the current subtitle line offline with Hy-MT2 and practise shadowing it with tinyasr. Models download on first use and stay on this PC."),
+
         // ---------------- Library ----------------
         Toggle("library.showMovies", "library", "Show in library", "Show movies", true, "Off hides movies from Home, the top bar and the lists. Your files stay and are still scanned."),
         Toggle("library.showShows", "library", "Show in library", "Show TV shows", true, "Off hides TV shows from Home, the top bar and the lists. Your files stay and are still scanned."),

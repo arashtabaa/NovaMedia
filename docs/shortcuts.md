@@ -16,6 +16,8 @@ These are the defaults. Rebind any of them in **Settings, Controls**; Lumina war
 | `v` or `j` | Next subtitle track |
 | `b` or `#` | Next audio track |
 | `Ctrl+B` | Search OpenSubtitles (shows a list of matches) |
+| `Ctrl+F` | Search dialogue in the subtitle and jump to a line |
+| `Ctrl+L` | Language Lab: translate the current line offline and practise shadowing it |
 | `c` | Next crop ratio (Default, 16:10, 16:9, 4:3, 1.85:1, 2.21:1, 2.35:1, 2.39:1, 5:3, 5:4, 1:1) |
 | `a` | Next aspect ratio |
 | `]` / `[` | Faster / slower in steps of 0.1 |

@@ -399,6 +399,7 @@ local function menu_items(name)
         if sid and sec then
             items[#items + 1] = { label = "Swap main and second", dim = true, reopen = "cc", run = swap_dual }
         end
+        items[#items + 1] = { label = "Language Lab (Ctrl+L)", dim = true, run = function() mp.commandv("script-message", "lumina-language-lab") end }
         items[#items + 1] = { label = "Search OpenSubtitles", dim = true, run = function() mp.commandv("script-message", "lumina-subs") end }
         items[#items + 1] = { label = "Choose from all matches...", dim = true, run = function() mp.commandv("script-message", "lumina-subs-pick") end }
         -- the look of the subtitles for this video: the app remembers it for next time
@@ -1313,6 +1314,7 @@ local function panel_rows(tab)
         val("Delay", function() return signed(num("sub-delay"), "s") end, "sub-delay", 0.1)
         val("Size", function() return string.format("%d%%", math.floor(num("sub-scale", 1) * 100 + 0.5)) end, "sub-size", 0.1)
         val("Position", function() return string.format("%d", num("sub-pos", 100)) end, "sub-pos", 5)
+        btn("Language Lab (Ctrl+L)", msg("lumina-language-lab"))
         btn("Find subtitles online", msg("lumina-subs"))
         btn("Choose from all matches", msg("lumina-subs-pick"))
     end

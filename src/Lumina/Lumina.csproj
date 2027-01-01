@@ -44,6 +44,7 @@
     <Content Include="scripts\lumina-osc.lua" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\assets\brand\splash\intros\*.*" Link="Assets\Brand\Intros\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\third_party\libmpv\libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\third_party\libmpv\libmpv-2.dll')" />
+    <Content Include="..\..\third_party\tinyasr\tinyasr.dll" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\third_party\tinyasr\tinyasr.dll')" />
     <Content Include="..\..\third_party\vosk-model\**\*.*" Link="voice-model\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\third_party\vosk-model\conf\mfcc.conf')" />
   </ItemGroup>
 

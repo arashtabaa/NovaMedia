@@ -25,6 +25,7 @@ public static class Shortcuts
         new("prev", "Previous item", "script-message lumina-prev", new[] { "P" }),
         new("subsearch", "Search subtitles", "script-message lumina-subs", new[] { "Ctrl+b" }),
         new("dialoguesearch", "Search dialogue in the subtitle", "script-message lumina-dialogue-search", new[] { "Ctrl+f" }),
+        new("languagelab", "Language Lab: translate and shadow this line", "script-message lumina-language-lab", new[] { "Ctrl+l" }),
         new("subcycle", "Next subtitle track", "script-message lumina-cycle sub", new[] { "v", "j" }),
         new("audiocycle", "Next audio track", "script-message lumina-cycle audio", new[] { "b", "SHARP" }),
         new("crop", "Next crop ratio", "script-message lumina-do crop", new[] { "c" }),
