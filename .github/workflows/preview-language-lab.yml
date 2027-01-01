@@ -26,6 +26,30 @@ jobs:
         shell: pwsh
         run: ./scripts/build-tinyasr.ps1
 
+      - name: Build and test
+        shell: pwsh
+        run: |
+          dotnet build Lumina.sln -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          # Run tests before libmpv is copied in: with libmpv present, headless-player tests
+          # require FFmpeg-generated fixtures that GitHub runners do not have. This matches ci.yml.
+          dotnet test tests/Lumina.Tests -c Release --no-build --nologo
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Design tokens are fresh and pass contrast (dark and light)
+        shell: pwsh
+        run: |
+          python replica/design/build_wpf.py --check
+          if ($LASTEXITCODE -ne 0) { throw "design token check failed" }
+          python replica/design/contrast.py replica/design/tokens.json
+          if ($LASTEXITCODE -ne 0) { throw "dark contrast check failed" }
+          python replica/design/contrast.py replica/design/tokens.json --theme light
+          if ($LASTEXITCODE -ne 0) { throw "light contrast check failed" }
+
       - name: Get libmpv (zhongfly mpv-dev x86_64, latest release)
         shell: pwsh
         env:
@@ -49,14 +73,6 @@ jobs:
           New-Item -ItemType Directory -Force third_party/libmpv | Out-Null
           Copy-Item $dll.FullName third_party/libmpv/libmpv-2.dll
           Write-Host "libmpv-2.dll: $((Get-Item third_party/libmpv/libmpv-2.dll).Length) bytes"
-
-      - name: Build and test
-        shell: pwsh
-        run: |
-          dotnet build Lumina.sln -c Release --nologo
-          if ($LASTEXITCODE -ne 0) { throw "build failed" }
-          dotnet test tests/Lumina.Tests -c Release --no-build --nologo
-          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
       - name: Publish (self-contained win-x64, no baked keys)
         shell: pwsh
