@@ -1,5 +1,13 @@
 # Language Lab (preview)
 
+The portable preview imports itself: on first launch, if its own `data` folder has no
+settings or database yet, it copies the installed app's `%APPDATA%\Lumina` and
+`%LOCALAPPDATA%\Lumina` beside the exe, so settings, library and progress are already
+there. The installed folders are only read, the database is copied with SQLite's backup
+API so it is consistent even while the installed app is open, existing preview data is
+never overwritten, and later launches import nothing. A toast and the log report the
+result, including any file that could not be copied.
+
 Press **Ctrl+L** while a film is playing, or choose **Language Lab** in the player's subtitle
 menu. Playback pauses on the current subtitle line. The shortcut is visible and rebindable in
 Settings, Controls.

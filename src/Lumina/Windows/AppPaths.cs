@@ -29,9 +29,15 @@ public static class AppPaths
 
     static string Appdata(Environment.SpecialFolder f) => Path.Combine(Environment.GetFolderPath(f), "Lumina");
 
+    /// <summary>Installed app's data folder, whatever mode this copy runs in (portable import source).</summary>
+    internal static string InstalledData => Appdata(Environment.SpecialFolder.ApplicationData);
+
+    /// <summary>Installed app's cache folder, whatever mode this copy runs in (portable import source).</summary>
+    internal static string InstalledCache => Appdata(Environment.SpecialFolder.LocalApplicationData);
+
     /// <summary>Settings, library database and logs.</summary>
-    public static string Data => IsPortable ? Path.Combine(ProgramDir, "data") : Appdata(Environment.SpecialFolder.ApplicationData);
+    public static string Data => IsPortable ? Path.Combine(ProgramDir, "data") : InstalledData;
 
     /// <summary>Artwork and downloaded subtitles: things that can be fetched again.</summary>
-    public static string Cache => IsPortable ? Path.Combine(ProgramDir, "data", "cache") : Appdata(Environment.SpecialFolder.LocalApplicationData);
+    public static string Cache => IsPortable ? Path.Combine(ProgramDir, "data", "cache") : InstalledCache;
 }

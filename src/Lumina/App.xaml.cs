@@ -11,17 +11,26 @@ public partial class App : Application
     /// <summary>What this launch was asked to open. Read by the main window.</summary>
     public static Lumina.Windows.LaunchArgs Launch { get; private set; } = Lumina.Windows.LaunchArgs.None;
 
+    /// <summary>First-launch portable import outcome, shown once by the main window.</summary>
+    internal static Lumina.Windows.PortableImport.Result PortableImport { get; private set; } =
+        Lumina.Windows.PortableImport.Result.None;
+
     Lumina.Windows.SingleInstance? _instance;
 
     protected override void OnExit(ExitEventArgs e) { _instance?.Dispose(); base.OnExit(e); }
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Portable preview, first launch only: bring installed settings/library/progress beside
+        // the exe before anything reads settings or opens the database. Read-only on the source.
+        PortableImport = Lumina.Windows.PortableImport.EnsureImported();
         // WPF-UI draws a few controls itself (title bar buttons, password fields). Give it Lumina's accent, not Windows blue.
         Lumina.Themes.ThemeManager.Apply();
         SmoothScroll.Install();
         Lumina.Themes.ThemeManager.WatchSystem();
         Lumina.Diagnostics.Log.Install(this);
+        if (PortableImport.Attempted)
+            Lumina.Diagnostics.Log.Info($"Portable import: copied {PortableImport.Copied}, skipped {PortableImport.Skipped}. {PortableImport.Message}");
         Lumina.Ui.AppFonts.EnsureOnDisk();      // the player's controller reads the typeface from a folder
         Launch = Lumina.Windows.LaunchArgs.Parse(e.Args, Environment.CurrentDirectory);
         if (Launch.Action != null) { Shutdown(Lumina.Windows.Maintenance.Run(Launch.Action)); return; }

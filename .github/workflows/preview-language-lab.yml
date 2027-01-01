@@ -96,11 +96,11 @@ jobs:
             Write-Host "OK $f ($((Get-Item $f).Length) bytes)"
           }
           # portable.txt keeps all app data beside the exe, so the preview never touches installed data.
-          Set-Content publish/portable.txt "Nova Media Language Lab preview: data stays in the data folder next to NovaMedia.exe. Clone your real data into that folder to test with your library." -Encoding ascii
+          Set-Content publish/portable.txt "Nova Media Language Lab preview: on first launch your installed settings, library and progress are copied into the data folder next to NovaMedia.exe. Installed data is only read, never changed." -Encoding ascii
           @"
           NovaMedia Language Lab preview
           1. Unzip anywhere. Do not delete portable.txt.
-          2. To test with your library, copy your installed Nova Media data folder into the data folder beside NovaMedia.exe. The preview only writes to that copy.
+          2. Just run NovaMedia.exe. On first launch the preview automatically copies your installed Nova Media settings, library, progress and cache into its own data folder beside the exe. Your installed data is only read and never changed; later launches use the preview copy and import nothing again.
           3. Play a film with an English subtitle and press Ctrl+L.
           4. Translate downloads Hy-MT2 (1.13 GB) plus the llama.cpp Vulkan runtime (31 MB) once, verifies SHA-256, then works offline. CPU runtime is the fallback.
           5. Record downloads the tinyasr English pack (33 MB) plus voice detector (2 MB) once, then scores your shadowing offline.

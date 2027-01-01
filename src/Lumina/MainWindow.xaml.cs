@@ -901,6 +901,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (!_backgroundInitDone) RefreshStartWithWindows();
         };
         Loaded += (_, _) => { if (!_backgroundInitDone) MaybeCheckOnStart(); };
+        if (App.PortableImport.Attempted)
+            Loaded += (_, _) => Dispatcher.BeginInvoke(() => ShowGlobalToast(
+                App.PortableImport.Message, 7000,
+                App.PortableImport.Partial || !App.PortableImport.Imported ? FloatingToast.ToastKind.Error : null),
+                System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         if (AppSettings.Bool("general.tour") && !App.Launch.HasMedia)
             Loaded += (_, _) => Dispatcher.BeginInvoke(() => RunAfterIntro(() =>
             {
