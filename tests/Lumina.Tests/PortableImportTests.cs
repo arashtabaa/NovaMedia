@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using Lumina.Windows;
 using Microsoft.Data.Sqlite;
 using Xunit;
